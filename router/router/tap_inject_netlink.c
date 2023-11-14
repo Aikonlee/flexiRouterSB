@@ -330,10 +330,13 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
 
   if (is_del)
     {
-      fib_table_entry_path_remove2(fib_index,
-                                    &prefix,
-                                    FIB_SOURCE_API,
-                                    rpaths);
+      if (fib_table_lookup_exact_match (fib_index, &prefix) != FIB_NODE_INDEX_INVALID)
+      {
+        fib_table_entry_path_remove2(fib_index,
+                                     &prefix,
+                                     FIB_SOURCE_API,
+                                     rpaths);
+      }
     }
   else
     {
