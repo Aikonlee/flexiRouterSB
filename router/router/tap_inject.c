@@ -245,9 +245,12 @@ tap_inject_delete_tap (u32 sw_if_index)
     }
 #endif /* FLEXIWAN_FEATURE */
 
-  if (tap_fd != ~0 && !tap_inject_type_check(sw_if_index, TAP_INJECT_MAPPED)) {
-    im->tap_fd_to_sw_if_index[tap_fd] = ~0;
-  }
+  if (tap_fd != ~0 &&
+      !tap_inject_type_check(sw_if_index, TAP_INJECT_MAPPED) &&
+      !tap_inject_type_check(sw_if_index, TAP_INJECT_VLAN))
+    {
+      im->tap_fd_to_sw_if_index[tap_fd] = ~0;
+    }
   im->sw_if_index_to_sw_if_index[sw_if_index] = ~0;
   im->type[sw_if_index] = 0;
 
@@ -669,6 +672,8 @@ tap_inject_vlan_add (struct vnet_main_t * vnet_main, u32 sw_if_index)
     return err;
 
   tap_inject_insert_tap(sw_if_index, ~0, if_index, name);
+  vec_validate_init_empty (im->sw_if_index_to_tap_fd, sw_if_index, ~0);
+  im->sw_if_index_to_tap_fd[sw_if_index] = im->sw_if_index_to_tap_fd[parent_sw_if_index];
   type = tap_inject_type_get(parent_sw_if_index);
   tap_inject_type_set(sw_if_index, type | TAP_INJECT_VLAN | outer_vlan << 16);
   tap_inject_vlan_sw_if_index_add_del(outer_vlan, parent_sw_if_index, sw_if_index, 1);
