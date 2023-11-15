@@ -548,14 +548,14 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
   if (hdr->nlmsg_type == RTM_DELROUTE) {
     if (!route)
     {
-      clib_warning("route to be deleted not found\n%U", format_rtnl_msg, hdr);
+      if (rtnl_debug_is_enabled())
+        clib_warning("route to be deleted not found\n%U", format_rtnl_msg, hdr);
       return -3;
     }
 
-    if (route->rtm.rtm_protocol != rtm->rtm_protocol) {
+    if (route->rtm.rtm_protocol != rtm->rtm_protocol && rtnl_debug_is_enabled())
       clib_warning("remove route with protocol %u, when received protocol %u",
                    route->rtm.rtm_protocol, rtm->rtm_protocol);
-    }
 
     pool_put(ns->netns.routes, route);
     netns_notify(ns, route, NETNS_TYPE_ROUTE, NETNS_F_DEL);
@@ -572,8 +572,11 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
       route = 0;
     }
     else if (route->rtm.rtm_protocol != rtm->rtm_protocol) {
-      clib_warning("replace route with protocol %u with new with protocol %u",
-                   route->rtm.rtm_protocol, rtm->rtm_protocol);
+      if (rtnl_debug_is_enabled())
+      {
+        clib_warning("replace route with protocol %u with new with protocol %u",
+                    route->rtm.rtm_protocol, rtm->rtm_protocol);
+      }
       netns_notify(ns, route, NETNS_TYPE_ROUTE, NETNS_F_DEL);
       pool_put(ns->netns.routes, route);
       route = 0;
@@ -584,8 +587,9 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
        * Block adding route that looks exactly same to VPP FIB.
        * For multipath routes use the RTA_MULTIPATH attribute.
        */
-      clib_warning("route to be added exist: nlmsg=(%U), route=(%U)",
-        format_rtnl_msg, hdr, format_ns_route, route);
+      if (rtnl_debug_is_enabled())
+        clib_warning("route to be added exist: nlmsg=(%U), route=(%U)",
+          format_rtnl_msg, hdr, format_ns_route, route);
       return -4;
     }
   }
@@ -824,7 +828,7 @@ ns_recv_rtnl(struct nlmsghdr *hdr, uword o)
     break;
   }
 
-  if (ret) {
+  if (ret && rtnl_debug_is_enabled()) {
     clib_warning("%U failed: %d", format_rtnl_msg_type, hdr, ret);
   }
 }
