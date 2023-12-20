@@ -24,6 +24,13 @@
  *   plugin. The exported classifier_acls plugin API is used to perform the
  *   classification function.
  *   - fix memory leak with clib_file_add() on tap inject/delete
+ *   - ip4_input_redirect: Support to make forwarded packets redirected
+ *   to ip4-input node. A packet is considered to be forwarded if the source IP
+ *   of the packet is not of the incoming interface IP address. If it is a
+ *   forwarded packet and if the interface owning the source IP address has
+ *   configured for ip4_input_redirect, then the packet is redirected via
+ *   ip4-input node. This support enables the packet to traverse the features
+ *   (like NAT) enabled on this interface.
  */
 
 #ifndef _TAP_INJECT_H
@@ -100,13 +107,16 @@ typedef struct {
 
   u32 * rx_buffers;
 
-#ifdef FLEXIWAN_FEATURE /* nat-tap-inject-output */
-  u32 * sw_if_index_to_ip4_output;
+#ifdef FLEXIWAN_FEATURE /* FLEXIWAN_FEATURE - nat-tap-inject-output, ip4_input_redirect */
+#define IP4_INPUT_REDIRECT  (1U << 0)
+#define IP4_OUTPUT_REDIRECT (1U << 1)
+  u32 * sw_if_index_to_ip4_redirect;
+  void * ip4_address_to_sw_if_index;
   u32 ip4_output_tap_node_index;
   u32 ip4_output_tap_queue_index;
   u16 ip4_output_tap_first_worker_index;
   u16 num_workers;
-#endif /* FLEXIWAN_FEATURE */
+#endif /* FLEXIWAN_FEATURE - nat-tap-inject-output, ip4_input_redirect */
 
 #ifdef FLEXIWAN_FEATURE /* enable_acl_based_classification */
   classifier_acls_classify_packet_fn classifier_acls_fn;
@@ -141,10 +151,64 @@ void tap_inject_vlan_sw_if_index_add_del (u16 vlan, u32 parent_sw_if_index, u32 
 u32 tap_inject_vlan_sw_if_index_get (u16 vlan, u32 parent_sw_if_index);
 
 
-#ifdef FLEXIWAN_FEATURE /* nat-tap-inject-output */
-u32 tap_inject_is_enabled_ip4_output (u32 sw_if_index);
-void tap_inject_enable_ip4_output (u32 sw_if_index, u32 enable);
-#endif /* FLEXIWAN_FEATURE */
+#ifdef FLEXIWAN_FEATURE /* FLEXIWAN_FEATURE - nat-tap-inject-output, ip4_input_redirect */
+static inline u32
+tap_inject_is_enabled_ip4_output (u32 sw_if_index)
+{
+  tap_inject_main_t * im = tap_inject_get_main ();
+  if (sw_if_index < vec_len (im->sw_if_index_to_ip4_redirect))
+    return im->sw_if_index_to_ip4_redirect[sw_if_index] & IP4_OUTPUT_REDIRECT;
+  return 0;
+}
+
+static inline void
+tap_inject_enable_ip4_output (u32 sw_if_index, u32 enable)
+{
+  tap_inject_main_t * im = tap_inject_get_main ();
+  vec_validate_init_empty (im->sw_if_index_to_ip4_redirect, sw_if_index, 0);
+  if (enable)
+    im->sw_if_index_to_ip4_redirect[sw_if_index] |= IP4_OUTPUT_REDIRECT;
+  else
+    im->sw_if_index_to_ip4_redirect[sw_if_index] &= ~(IP4_OUTPUT_REDIRECT);
+}
+
+static inline u32
+tap_inject_is_enabled_ip4_input (u32 sw_if_index)
+{
+  tap_inject_main_t * im = tap_inject_get_main ();
+  if (sw_if_index < vec_len (im->sw_if_index_to_ip4_redirect))
+    return im->sw_if_index_to_ip4_redirect[sw_if_index] & IP4_INPUT_REDIRECT;
+  return 0;
+}
+
+static inline void
+tap_inject_enable_ip4_input (u32 sw_if_index, u32 enable)
+{
+  tap_inject_main_t * im = tap_inject_get_main ();
+  vec_validate_init_empty (im->sw_if_index_to_ip4_redirect, sw_if_index, 0);
+  if (enable)
+    im->sw_if_index_to_ip4_redirect[sw_if_index] |= IP4_INPUT_REDIRECT;
+  else
+    im->sw_if_index_to_ip4_redirect[sw_if_index] &= ~(IP4_INPUT_REDIRECT);
+}
+
+static inline u32
+tap_inject_get_ip4_redirect_flags (u32 sw_if_index)
+{
+  tap_inject_main_t * im = tap_inject_get_main ();
+  if (sw_if_index < vec_len (im->sw_if_index_to_ip4_redirect))
+    return im->sw_if_index_to_ip4_redirect[sw_if_index];
+  return 0;
+}
+
+static inline void
+tap_inject_reset_ip4_redirect_flags (u32 sw_if_index)
+{
+  tap_inject_main_t * im = tap_inject_get_main ();
+  if (sw_if_index < vec_len (im->sw_if_index_to_ip4_redirect))
+    im->sw_if_index_to_ip4_redirect[sw_if_index] = 0;
+}
+#endif /* FLEXIWAN_FEATURE - nat-tap-inject-output, ip4_input_redirect */
 
 #define TAP_INJECT_TAP     (1U << 0)
 #define TAP_INJECT_TUN     (1U << 1)

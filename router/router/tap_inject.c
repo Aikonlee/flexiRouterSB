@@ -28,6 +28,13 @@
  *   - don't route all ARP traffic directly to VPPSB. Instead, register VPPSB tap-neighbor
  *     node within "arp" arc, enabling thus ARP traffic to pass the VRRP module
  *     before reaching the VPPSB.
+ *   - ip4_input_redirect: Support to make forwarded packets redirected
+ *   to ip4-input node. A packet is considered to be forwarded if the source IP
+ *   of the packet is not of the incoming interface IP address. If it is a
+ *   forwarded packet and if the interface owning the source IP address has
+ *   configured for ip4_input_redirect, then the packet is redirected via
+ *   ip4-input node. This support enables the packet to traverse the features
+ *   (like NAT) enabled on this interface.
  */
 
 #include "tap_inject.h"
@@ -82,8 +89,7 @@ tap_inject_insert_tap (u32 sw_if_index, u32 tap_fd, u32 tap_if_index)
 
   vec_validate_init_empty (im->sw_if_index_to_tap_fd, sw_if_index, ~0);
   vec_validate_init_empty (im->sw_if_index_to_tap_if_index, sw_if_index, ~0);
-#ifdef FLEXIWAN_FEATURE /* nat-tap-inject-output */
-  vec_validate_init_empty (im->sw_if_index_to_ip4_output, sw_if_index, 0);
+#ifdef FLEXIWAN_FEATURE
   vec_validate_init_empty (im->sw_if_index_to_tap_name, sw_if_index, 0);
   im->sw_if_index_to_tap_name[sw_if_index] = tap_if_name;
   if (!im->tap_if_index_by_name)
@@ -234,9 +240,11 @@ tap_inject_delete_tap (u32 sw_if_index)
 
   im->sw_if_index_to_tap_if_index[sw_if_index] = ~0;
   im->sw_if_index_to_tap_fd[sw_if_index] = ~0;
-#ifdef FLEXIWAN_FEATURE
-  im->sw_if_index_to_ip4_output[sw_if_index] = 0;
+#ifdef FLEXIWAN_FEATURE /* FLEXIWAN_FEATURE - ip4_input_redirect */
+  tap_inject_reset_ip4_redirect_flags (sw_if_index);
+#endif /* FLEXIWAN_FEATURE - ip4_input_redirect */
 
+#ifdef FLEXIWAN_FEATURE
   if (tap_if_name != NULL)
     {
       hash_unset_mem (im->tap_if_index_by_name, tap_if_name);
@@ -281,26 +289,6 @@ tap_inject_lookup_sw_if_index_from_tap_if_index (u32 tap_if_index)
   sw_if_index = hash_get (im->tap_if_index_to_sw_if_index, tap_if_index);
   return sw_if_index ? *(u32 *)sw_if_index : ~0;
 }
-
-#ifdef FLEXIWAN_FEATURE /* nat-tap-inject-output */
-u32
-tap_inject_is_enabled_ip4_output (u32 sw_if_index)
-{
-  tap_inject_main_t * im = tap_inject_get_main ();
-  vec_validate_init_empty (im->sw_if_index_to_ip4_output, sw_if_index, 0);
-  return im->sw_if_index_to_ip4_output[sw_if_index];
-}
-
-void
-tap_inject_enable_ip4_output (u32 sw_if_index, u32 enable)
-{
-  tap_inject_main_t * im = tap_inject_get_main ();
-  vec_validate_init_empty (im->sw_if_index_to_ip4_output, sw_if_index, 0);
-  im->sw_if_index_to_ip4_output[sw_if_index] = enable;
-}
-
-#endif /* FLEXIWAN_FEATURE */
-
 
 void vrrp_add_del_vr_ip_ip4(int is_add, ip4_address_t* a)
 {
@@ -1166,6 +1154,91 @@ VLIB_CLI_COMMAND (show_tap_inject_map_interface_cmd, static) = {
 
 #endif /* FLEXIWAN_FEATURE */
 
+
+#ifdef FLEXIWAN_FEATURE /* FLEXIWAN_FEATURE - ip4_input_redirect */
+static clib_error_t *
+tap_inject_enable_ip4_input_cli
+(vlib_main_t * vm, unformat_input_t * input, vlib_cli_command_t * cmd)
+{
+  unformat_input_t _line_input, *line_input = &_line_input;
+  u32 sw_if_index = ~0;
+  i32 is_add = 1;
+  clib_error_t *error = 0;
+
+  if (!unformat_user (input, unformat_line_input, line_input))
+    return 0;
+
+  while (unformat_check_input (line_input) != UNFORMAT_END_OF_INPUT)
+    {
+      if (unformat (line_input, "%U", unformat_vnet_sw_interface,
+		    vnet_get_main(), &sw_if_index))
+	;
+      else if (unformat (line_input, "del"))
+	is_add = 0;
+      else
+	{
+	  error = clib_error_return (0, "unknown input '%U'",
+				     format_unformat_error, line_input);
+	  goto done;
+	}
+    }
+
+  if (sw_if_index == ~0)
+    {
+      error = clib_error_return (0, "Invalid sw_if_index");
+      goto done;
+    }
+  if (tap_inject_lookup_tap_fd(sw_if_index) == ~0)
+    {
+      error = clib_error_return (0, "The input is not a tap interface ");
+      goto done;
+    }
+  tap_inject_enable_ip4_input (sw_if_index, is_add);
+
+done:
+  unformat_free (line_input);
+  return error;
+}
+
+VLIB_CLI_COMMAND (tap_inject_ip4_input_cli, static) = {
+  .path = "tap-inject enable-ip4-input interface",
+  .short_help =
+    "tap-inject enable-ip4-input interface <interface> [del]",
+  .function = tap_inject_enable_ip4_input_cli,
+};
+
+static clib_error_t *
+tap_inject_show_redirect_config
+(vlib_main_t * vm, unformat_input_t * input, vlib_cli_command_t * cmd)
+{
+  tap_inject_main_t * im = tap_inject_get_main ();
+  vnet_main_t *vnm = vnet_get_main ();
+  ip4_address_t ip4_address;
+  u32 sw_if_index;
+
+  // Print interface addresses and if ip4-redirect is enabled
+  hash_foreach
+    (ip4_address.as_u32,
+     sw_if_index,
+     im->ip4_address_to_sw_if_index,
+     ({
+      vlib_cli_output (vm, "%U [%U] ip4-redirect-flags: %u",
+                       format_vnet_sw_interface_name, vnm,
+                       vnet_get_sw_interface (vnm, sw_if_index),
+                       format_ip4_address, &ip4_address,
+                       tap_inject_get_ip4_redirect_flags (sw_if_index));
+      })
+     );
+
+  return 0;
+}
+
+VLIB_CLI_COMMAND (tap_inject_show_redirect_config_cli, static) = {
+  .path = "tap-inject show redirect-config",
+  .short_help = "tap-inject show redirect-config",
+  .function = tap_inject_show_redirect_config,
+};
+#endif /* FLEXIWAN_FEATURE - ip4_input_redirect */
 
 static clib_error_t *
 tap_inject_config (vlib_main_t * vm, unformat_input_t * input)

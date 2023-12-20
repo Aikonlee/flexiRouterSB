@@ -27,7 +27,15 @@
  *   - enable_acl_based_classification: Classifies packet using classifier_acls
  *   plugin. The exported classifier_acls plugin API is used to perform the
  *   classification function.
+ *   - ip4_input_redirect: Support to make forwarded packets redirected
+ *   to ip4-input node. A packet is considered to be forwarded if the source IP
+ *   of the packet is not of the incoming interface IP address. If it is a
+ *   forwarded packet and if the interface owning the source IP address has
+ *   configured for ip4_input_redirect, then the packet is redirected via
+ *   ip4-input node. This support enables the packet to traverse the features
+ *   (like NAT) enabled on this interface.
  */
+
 
 /*
    Details of nat-tcp-inject-output feature: This feature enables forwarding
@@ -509,6 +517,62 @@ tap_rx_ip4_output_tap_worker_offset (tap_inject_main_t * tm, ip4_header_t * ip4)
 }
 #endif /* FLEXIWAN_FEATURE */
 
+
+#ifdef FLEXIWAN_FEATURE /* FLEXIWAN_FEATURE - ip4_input_redirect */
+/*
+ * The function checks if the packet is a forwarded packet i.e. the source IP
+ * is not of the incoming interface IP address. If it is a forwarded packet
+ * and if the interface owning the source IP address has configured for
+ * ip4-input-redirect, then the function return 1 to indicate the need for
+ * redirecting via ip4-input node.
+ */
+static u8 tap_inject_process_redirect (vlib_buffer_t *b,
+                                       u32 sw_if_index)
+{
+  // Check if the packet if of type IP4
+  ip4_header_t * ip4;
+  u16 ether_type = ~0;
+  // Fetch the current sw_if_index passed as input
+  if (tap_inject_type_check(sw_if_index, TAP_INJECT_TAP))
+    {
+      ethernet_header_t *eh = vlib_buffer_get_current (b);
+      ether_type = clib_net_to_host_u16 (eh->type);
+      if (ether_type == ETHERNET_TYPE_IP4)
+        {
+          vlib_buffer_advance (b, sizeof(ethernet_header_t));
+          ip4 = vlib_buffer_get_current (b);
+          vlib_buffer_advance (b, -sizeof(ethernet_header_t));
+        }
+    }
+  else
+    {
+      ip4 = vlib_buffer_get_current (b);
+      if ((ip4->ip_version_and_header_length & 0xF0) == 0x40)
+        ether_type = ETHERNET_TYPE_IP4;
+    }
+  if (ether_type != ETHERNET_TYPE_IP4)
+    return 0;
+
+  tap_inject_main_t * im = tap_inject_get_main ();
+  uword *sw_if_index_match_ptr = hash_get (im->ip4_address_to_sw_if_index,
+                                           ip4->src_address.as_u32);
+  if (sw_if_index_match_ptr)
+    {
+      if ((*sw_if_index_match_ptr != sw_if_index) &&
+          (tap_inject_is_enabled_ip4_input(*sw_if_index_match_ptr)))
+        {
+          // Set buffer position to IP4 header
+          if (tap_inject_type_check (sw_if_index, TAP_INJECT_TAP))
+            vlib_buffer_advance (b, sizeof(ethernet_header_t));
+          vnet_buffer (b)->sw_if_index[VLIB_RX] = *sw_if_index_match_ptr;
+          vnet_buffer (b)->sw_if_index[VLIB_TX] = ~0;
+          return 1;
+        }
+    }
+  return 0;
+}
+#endif /* FLEXIWAN_FEATURE - ip4_input_redirect */
+
 #define MTU 1500
 #define MTU_BUFFERS ((MTU + VLIB_BUFFER_DEFAULT_DATA_SIZE - 1) / VLIB_BUFFER_DEFAULT_DATA_SIZE)
 #define NUM_BUFFERS_TO_ALLOC 32
@@ -572,6 +636,32 @@ tap_rx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f, int fd)
 
   b = vlib_get_buffer (vm, bi[0]);
 
+  n_bytes_left = n_bytes - VLIB_BUFFER_DEFAULT_DATA_SIZE;
+
+  if (n_bytes_left > 0)
+    {
+      b->total_length_not_including_first_buffer = n_bytes_left;
+      b->flags |= VLIB_BUFFER_TOTAL_LENGTH_VALID;
+    }
+
+  b->current_length = n_bytes;
+  b->error = node->errors[0];
+
+  /* If necessary, configure any remaining buffers in the chain. */
+  for (i = 1; n_bytes_left > 0 && i < MTU_BUFFERS; ++i, n_bytes_left -= VLIB_BUFFER_DEFAULT_DATA_SIZE)
+    {
+      b = vlib_get_buffer (vm, bi[i - 1]);
+      b->current_length = VLIB_BUFFER_DEFAULT_DATA_SIZE;
+      b->flags |= VLIB_BUFFER_NEXT_PRESENT;
+      b->next_buffer = bi[i];
+
+      b = vlib_get_buffer (vm, bi[i]);
+      b->current_length = n_bytes_left;
+    }
+
+  _vec_len (im->rx_buffers) -= i;
+  b = vlib_get_buffer (vm, bi[0]);
+
   // The Flexiwan peer feature pushes Linux packets into
   // ip4-input node and not into loopX-output.
   // As a result, they go through the forwarding, where TTL is decremented.
@@ -600,17 +690,6 @@ tap_rx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f, int fd)
   else {
     vnet_buffer (b)->sw_if_index[VLIB_TX] = sw_if_index;
   }
-
-  n_bytes_left = n_bytes - VLIB_BUFFER_DEFAULT_DATA_SIZE;
-
-  if (n_bytes_left > 0)
-    {
-      b->total_length_not_including_first_buffer = n_bytes_left;
-      b->flags |= VLIB_BUFFER_TOTAL_LENGTH_VALID;
-    }
-
-  b->current_length = n_bytes;
-  b->error = node->errors[0];
 #ifdef FLEXIWAN_FEATURE  /* enable_acl_based_classification */
   if (im->classifier_acls_fn)
     {
@@ -639,21 +718,9 @@ tap_rx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f, int fd)
     }
 #endif /* FLEXIWAN_FEATURE - enable_acl_based_classification */
 
-  /* If necessary, configure any remaining buffers in the chain. */
-  for (i = 1; n_bytes_left > 0 && i < MTU_BUFFERS; ++i, n_bytes_left -= VLIB_BUFFER_DEFAULT_DATA_SIZE)
-    {
-      b = vlib_get_buffer (vm, bi[i - 1]);
-      b->current_length = VLIB_BUFFER_DEFAULT_DATA_SIZE;
-      b->flags |= VLIB_BUFFER_NEXT_PRESENT;
-      b->next_buffer = bi[i];
-
-      b = vlib_get_buffer (vm, bi[i]);
-      b->current_length = n_bytes_left;
-    }
-
-  _vec_len (im->rx_buffers) -= i;
-
-#ifdef FLEXIWAN_FEATURE /* nat-tap-inject-output */
+#ifdef FLEXIWAN_FEATURE /* vlan, nat-tap-inject-output,
+                           TUN to ip4 (likely added for peer-tunnels),
+                           ip4_input_redirect */
   vnet_sw_interface_t * sw = vnet_get_sw_interface_or_null (vnet_get_main (), sw_if_index);
   vnet_hw_interface_t * hw = vnet_get_hw_interface (vnet_get_main (), sw->hw_if_index);
   u32 output_handoff_index = hw->output_node_index;
@@ -709,19 +776,23 @@ tap_rx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f, int fd)
     {
       vlib_frame_t * new_frame;
       u32 * to_next;
-      new_frame = vlib_get_frame_to_node (vm, output_handoff_index);
-      to_next = vlib_frame_vector_args (new_frame);
-      to_next[0] = bi[0];
-      new_frame->n_vectors = 1;
-
       // Packets are inserted into 'ip4-input' node if 'enable-ip4-output' feature is disabled.
-      if (!tap_inject_is_enabled_ip4_output(sw_if_index) &&
-          tap_inject_type_check(sw_if_index, TAP_INJECT_TUN)) {
-        vlib_put_frame_to_node (vm, im->ip4_input_node_index, new_frame);
+      if ((!tap_inject_is_enabled_ip4_output(sw_if_index) &&
+          tap_inject_type_check(sw_if_index, TAP_INJECT_TUN)) ||
+           (tap_inject_process_redirect (b, sw_if_index))) {
+          new_frame = vlib_get_frame_to_node (vm, im->ip4_input_node_index);
+          to_next = vlib_frame_vector_args (new_frame);
+          to_next[0] = bi[0];
+          new_frame->n_vectors = 1;
+          vlib_put_frame_to_node (vm, im->ip4_input_node_index, new_frame);
       }
       // Packets are inserted into 'ip4-output-tap-inject' node if 'enable-ip4-output' feature is enabled.
       else {
-        vlib_put_frame_to_node (vm, output_handoff_index, new_frame);
+          new_frame = vlib_get_frame_to_node (vm, output_handoff_index);
+          to_next = vlib_frame_vector_args (new_frame);
+          to_next[0] = bi[0];
+          new_frame->n_vectors = 1;
+          vlib_put_frame_to_node (vm, output_handoff_index, new_frame);
       }
     }
 #else
@@ -815,6 +886,21 @@ const static char *const *const tap_inject_nodes[DPO_PROTO_NUM] = {
   [DPO_PROTO_IP6] = tap_inject_tx_nodes,
 };
 
+#ifdef FLEXIWAN_FEATURE /* FLEXIWAN_FEATURE - ip4_input_redirect */
+static void tap_inject_ip4_add_del_interface_address_cb
+  (struct ip4_main_t * ip4_main_ptr, uword opaque, u32 sw_if_index,
+   ip4_address_t * address, u32 address_length,
+   u32 if_address_index, u32 is_del)
+{
+  tap_inject_main_t * im = tap_inject_get_main ();
+  if (is_del)
+    hash_unset (im->ip4_address_to_sw_if_index, address->as_u32);
+  else
+    hash_set (im->ip4_address_to_sw_if_index, address->as_u32, sw_if_index);
+  return;
+}
+#endif /* FLEXIWAN_FEATURE - ip4_input_redirect */
+
 static clib_error_t *
 tap_inject_init (vlib_main_t * vm)
 {
@@ -869,6 +955,12 @@ tap_inject_init (vlib_main_t * vm)
   im->vrrp_vr_ip4s = 0;
 #endif
 
+#ifdef FLEXIWAN_FEATURE /* FLEXIWAN_FEATURE - ip4_input_redirect */
+  ip4_add_del_interface_address_callback_t cb = { 0 };
+  /* Set up callback for interface address add/del */
+  cb.function = tap_inject_ip4_add_del_interface_address_cb;
+  vec_add1 (ip4_main.add_del_interface_address_callbacks, cb);
+#endif /* FLEXIWAN_FEATURE - ip4_input_redirect */
   im->vlan_to_sw_if_index = hash_create (0, sizeof (u32));
 
   return 0;
