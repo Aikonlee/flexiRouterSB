@@ -510,11 +510,17 @@ ns_del_route(netns_p *ns, ns_route_t *route)
 {
     if (route->fri != INDEX_INVALID) {
       ns_fib_reference_t* fr = pool_elt_at_index(ns->netns.fib_refs, route->fri);
+
       fr->ref_counter--;
       if (rtnl_debug_is_enabled())
         clib_warning("refCounter=%d: %U", fr->ref_counter, format_ns_route, route);
-      if (fr->ref_counter==0) {
+
+      if (fr->ref_counter == 0) {
         pool_put_index(ns->netns.fib_refs, route->fri);
+        route->fri = INDEX_INVALID;
+      }
+      else if (fr->ref_counter < 0) {
+        clib_error("refCounter=%d: %U", fr->ref_counter, format_ns_route, route);
         route->fri = INDEX_INVALID;
       }
     }
@@ -567,7 +573,7 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
   struct rtmsg *rtm;
   struct rtattr *rtas[RTA_MAX + 1] = {};
   size_t datalen = hdr->nlmsg_len - NLMSG_ALIGN(sizeof(*hdr));
-  u32    idx_route_in_fib, *p_idx;
+  u32    idx_route_in_fib = INDEX_INVALID, *p_idx;
   int    strict_match;
 
   if(datalen < sizeof(*rtm))
@@ -639,7 +645,12 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
   {
     ns_route_t* fib_route = pool_elt_at_index(ns->netns.routes, idx_route_in_fib);
     ns_fib_reference_t* fr;
-    if (fib_route->fri == INDEX_INVALID) /*allocate refCounter on demand*/
+
+    /* Lazy allocation of the refCounter: we allocate it only when
+       we are going to add the second route that maps into existing FIB entry,
+       i.e. when 'fib_route' was found.
+    */
+    if (fib_route->fri == INDEX_INVALID)
     {
       pool_get(ns->netns.fib_refs, fr);
       fib_route->fri  = fr - ns->netns.fib_refs;
@@ -793,17 +804,18 @@ ns_rcv_neigh(netns_p *ns, struct nlmsghdr *hdr)
   return 0;
 }
 
-#if 0
+#ifndef FLEXIWAN_FIX
 #define ns_object_foreach                       \
    _(neighbors, NETNS_TYPE_NEIGH)                \
    _(routes, NETNS_TYPE_ROUTE)                   \
    _(addresses, NETNS_TYPE_ADDR)                 \
    _(links, NETNS_TYPE_LINK)
-#endif
+#else
 #define ns_object_foreach                       \
   _(neighbors, NETNS_TYPE_NEIGH)                \
   _(addresses, NETNS_TYPE_ADDR)                 \
   _(links, NETNS_TYPE_LINK)
+#endif /*#ifndef FLEXIWAN_FIX*/
 
 static void
 ns_recv_error(rtnl_error_t err, uword o)
