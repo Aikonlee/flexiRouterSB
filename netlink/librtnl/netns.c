@@ -27,6 +27,7 @@
 
 #include <librtnl/netns.h>
 
+#include <vnet/dpo/dpo.h>     /* bring INDEX_INVALID */
 #include <vnet/ip/format.h>
 #include <vnet/ethernet/ethernet.h>
 
@@ -128,8 +129,10 @@ static rtnl_mapping_t ns_routemap[] = {
 #undef _
   { .type = 0 }
 };
+#undef ns_foreach_rta
+static rtnl_mapping_t* ns_routemap_kernel = ns_routemap;
 
-#define ns_foreach_rta_strict                   \
+#define ns_foreach_rta                          \
   _(RTA_DST, dst, 1)                            \
   _(RTA_SRC, src, 0)                            \
   _(RTA_VIA, via, 0)                            \
@@ -143,17 +146,18 @@ static rtnl_mapping_t ns_routemap[] = {
   _(RTA_ENCAP, encap, 1)                        \
   _(RTA_MULTIPATH, multipath, 0)
 
-static rtnl_mapping_t ns_routemap_strict[] = {
+static rtnl_mapping_t ns_routemap_fib[] = {
 #define _(t, e, u)                              \
   {                                             \
     .type = t, .unique = u,                     \
     .offset = offsetof(ns_route_t, e),          \
     .size = sizeof(((ns_route_t*)0)->e)         \
   },
-  ns_foreach_rta_strict
+  ns_foreach_rta
 #undef _
   { .type = 0 }
 };
+#undef ns_foreach_rta
 
 u8 *format_ns_route (u8 *s, va_list *args)
 {
@@ -178,6 +182,10 @@ u8 *format_ns_route (u8 *s, va_list *args)
     s = format(s, " encap");
     for (u32 i=0; i<MPLS_STACK_DEPTH; i++)
       s = format(s, " %u", r->encap[i]);
+  }
+  if (r->ns != NULL && r->fri != INDEX_INVALID) {  /*r->ns can be NULL if called for NETLINK message (format_rtnl_msg, hdr)*/
+    ns_fib_reference_t* fr = pool_elt_at_index(r->ns->fib_refs, r->fri);
+    s = format(s, " fib_ref_counter %d (idx=%u)", fr->ref_counter, r->fri);
   }
   return s;
 }
@@ -436,6 +444,8 @@ ns_get_link(netns_p *ns, struct ifinfomsg *ifi, struct rtattr *rtas[])
   return NULL;
 }
 
+static void ns_del_route(netns_p *ns, ns_route_t *route);
+
 static int
 ns_rcv_link(netns_p *ns, struct nlmsghdr *hdr)
 {
@@ -466,10 +476,8 @@ ns_rcv_link(netns_p *ns, struct nlmsghdr *hdr)
   if (!(ifi->ifi_flags & IFF_UP)) {
     ns_route_t *route;
     pool_foreach(route, ns->netns.routes) {
-        if (route->oif == ifi->ifi_index) {
-          pool_put(ns->netns.routes, route);
-          netns_notify(ns, route, NETNS_TYPE_ROUTE, NETNS_F_DEL);
-        };
+        if (route->oif == ifi->ifi_index)
+          ns_del_route(ns, route);
     };
   }
 #endif /* FLEXIWAN_FIX */
@@ -497,10 +505,34 @@ ns_rcv_link(netns_p *ns, struct nlmsghdr *hdr)
   return 0;
 }
 
-static ns_route_t *
-ns_get_route(netns_p *ns, struct rtmsg *rtm, struct rtattr *rtas[], rtnl_mapping_t map[])
+static void
+ns_del_route(netns_p *ns, ns_route_t *route)
 {
-  ns_route_t *route;
+    if (route->fri != INDEX_INVALID) {
+      ns_fib_reference_t* fr = pool_elt_at_index(ns->netns.fib_refs, route->fri);
+
+      fr->ref_counter--;
+      if (rtnl_debug_is_enabled())
+        clib_warning("refCounter=%d: %U", fr->ref_counter, format_ns_route, route);
+
+      if (fr->ref_counter == 0) {
+        pool_put_index(ns->netns.fib_refs, route->fri);
+        route->fri = INDEX_INVALID;
+      }
+      else if (fr->ref_counter < 0) {
+        clib_error("refCounter=%d: %U", fr->ref_counter, format_ns_route, route);
+        route->fri = INDEX_INVALID;
+      }
+    }
+    pool_put(ns->netns.routes, route);
+    if (route->fri == INDEX_INVALID) /*if it is the only route that maps into FIB, notify FIB of the removal*/
+      netns_notify(ns, route, NETNS_TYPE_ROUTE, NETNS_F_DEL);
+}
+
+static ns_route_t *
+ns_get_route(netns_p *ns, struct rtmsg *rtm, struct rtattr *rtas[], int *strict_match, u32* fib_route_index)
+{
+  ns_route_t *route, *kernel_route = NULL;
 
   //This describes the values which uniquely identify a route
   struct rtmsg msg = {
@@ -512,15 +544,26 @@ ns_get_route(netns_p *ns, struct rtmsg *rtm, struct rtattr *rtas[], rtnl_mapping
     .rtm_type = 0xff
   };
 
-  if (map == NULL)
-    map = ns_routemap;
+  *strict_match = 0;
+  if (fib_route_index)
+    *fib_route_index = INDEX_INVALID;
 
   pool_foreach(route, ns->netns.routes) {
-      if(mask_match(&route->rtm, rtm, &msg, sizeof(struct rtmsg)) &&
-         rtnl_entry_match(route, rtas, map))
-        return route;
+      if(mask_match(&route->rtm, rtm, &msg, sizeof(struct rtmsg)))
+      {
+          if (rtnl_entry_match(route, rtas, ns_routemap_kernel))
+          {
+            kernel_route = route;
+            if (route->rtm.rtm_protocol == rtm->rtm_protocol)
+              *strict_match = 1;
+          }
+          else if (fib_route_index && rtnl_entry_match(route, rtas, ns_routemap_fib))
+          { /*'else' is important here! It prevents kernel_route and fib_route to be same route, thus avoiding mess with refCounter! */
+            *fib_route_index = route - ns->netns.routes;
+          }
+      }
   }
-  return NULL;
+  return kernel_route;
 }
 
 static int
@@ -530,6 +573,8 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
   struct rtmsg *rtm;
   struct rtattr *rtas[RTA_MAX + 1] = {};
   size_t datalen = hdr->nlmsg_len - NLMSG_ALIGN(sizeof(*hdr));
+  u32    idx_route_in_fib = INDEX_INVALID, *p_idx;
+  int    strict_match;
 
   if(datalen < sizeof(*rtm))
     return -1;
@@ -543,85 +588,47 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
 #ifdef RTNL_CHECK
   rtnl_entry_check(rtas, RTA_MAX + 1, ns_routemap, "route");
 #endif
-  route = ns_get_route(ns, rtm, rtas, NULL /*map*/);
+  p_idx = (hdr->nlmsg_type == RTM_NEWROUTE) ? &idx_route_in_fib : NULL;
+  route = ns_get_route(ns, rtm, rtas, &strict_match, p_idx);
+
+  if (strict_match && hdr->nlmsg_type == RTM_NEWROUTE) {
+      if (rtnl_debug_is_enabled())
+        clib_warning("RTM_NEWROUTE: route exists: %U", format_rtnl_msg, hdr);
+      return -5;
+  }
 
   if (hdr->nlmsg_type == RTM_DELROUTE) {
     if (!route)
     {
       if (rtnl_debug_is_enabled())
-        clib_warning("route to be deleted not found\n%U", format_rtnl_msg, hdr);
+        clib_warning("RTM_DELROUTE: route not found: %U", format_rtnl_msg, hdr);
       return -3;
     }
-
-    if (route->rtm.rtm_protocol != rtm->rtm_protocol && rtnl_debug_is_enabled())
-      clib_warning("remove route with protocol %u, when received protocol %u",
-                   route->rtm.rtm_protocol, rtm->rtm_protocol);
-
-    pool_put(ns->netns.routes, route);
-    netns_notify(ns, route, NETNS_TYPE_ROUTE, NETNS_F_DEL);
+    ns_del_route(ns, route);
     return 0;
   }
 
 #ifdef FLEXIWAN_FIX
-  if (hdr->nlmsg_type == RTM_NEWROUTE  &&  route != 0)
+  if (route != 0)
   {
-    if (hdr->nlmsg_flags & NLM_F_REPLACE)
-    {
-      netns_notify(ns, route, NETNS_TYPE_ROUTE, NETNS_F_DEL);
-      pool_put(ns->netns.routes, route);
+    if (hdr->nlmsg_flags & NLM_F_REPLACE) {
+      ns_del_route(ns, route);
       route = 0;
     }
-    else if (route->rtm.rtm_protocol != rtm->rtm_protocol) {
-      if (rtnl_debug_is_enabled())
-      {
-        clib_warning("replace route with protocol %u with new with protocol %u",
-                    route->rtm.rtm_protocol, rtm->rtm_protocol);
+    else {
+      if (rtnl_debug_is_enabled() || idx_route_in_fib != INDEX_INVALID) {
+        ns_route_t* fib_route = pool_elt_at_index(ns->netns.routes, idx_route_in_fib);
+        clib_warning("RTM_NEWROUTE: going to override route %U: %U", format_ns_route, fib_route, format_rtnl_msg, hdr);
       }
-      netns_notify(ns, route, NETNS_TYPE_ROUTE, NETNS_F_DEL);
-      pool_put(ns->netns.routes, route);
-      route = 0;
-    }
-    else
-    {
-      /*
-       * Block adding route that looks exactly same to VPP FIB.
-       * For multipath routes use the RTA_MULTIPATH attribute.
-       */
-      if (rtnl_debug_is_enabled())
-        clib_warning("route to be added exist: nlmsg=(%U), route=(%U)",
-          format_rtnl_msg, hdr, format_ns_route, route);
-      return -4;
     }
   }
-
-  /* When user modifies metric for static interface in netplan and invokes "netplan apply",
-     kernel will send RTM_NEWROUTE message with (NLM_F_EXCL|NLM_F_CREATE) flags only.
-     No RTM_DELROUTE before it, no NLM_F_REPLACE flag in RTM_NEWROUTE.
-     As we use prefix and metric as a key to search for existing route,
-     we will not find this route with udpated metric in NS database.
-     As a result, new route will be added to NS database, and it will be ignored
-     by VPP FIB, as FIB does not consider metric as a part of key.
-     To overcome this problem we detect such situation and simulate RTM_DELROUTE
-     message. Note, there is no need to do same for DHCP interfaces, as for them
-     the "netplan apply" invokes DHCP renegotiation. As a result, the RTM_DELROUTE
-     is generated for them.
-  */
-  if (hdr->nlmsg_type == RTM_NEWROUTE  &&  rtm->rtm_protocol==RTPROT_STATIC && route == 0)
-  {
-    route = ns_get_route(ns, rtm, rtas, ns_routemap_strict);
-    if (route)
-    {
-      netns_notify(ns, route, NETNS_TYPE_ROUTE, NETNS_F_DEL);
-      pool_put(ns->netns.routes, route);
-      route = 0;
-    }
-  }
-
-#endif
+#endif /*#ifdef FLEXIWAN_FIX*/
 
   if (!route) {
     pool_get(ns->netns.routes, route);
     memset(route, 0, sizeof(*route));
+    route->fri = INDEX_INVALID;
+    route->ns  = &ns->netns;
     rtnl_entry_set(route, rtas, ns_routemap, 1);
   } else {
     rtnl_entry_set(route, rtas, ns_routemap, 0);
@@ -629,6 +636,37 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
 
   route->rtm = *rtm;
   route->last_updated = vlib_time_now(vlib_get_main());
+
+#ifdef FLEXIWAN_FIX
+  /* If new route is mapped into FIB entry that was isntalled earlier
+     for the other route, update refCounter and don't notify FIB.
+  */
+  if (idx_route_in_fib != INDEX_INVALID)
+  {
+    ns_route_t* fib_route = pool_elt_at_index(ns->netns.routes, idx_route_in_fib);
+    ns_fib_reference_t* fr;
+
+    /* Lazy allocation of the refCounter: we allocate it only when
+       we are going to add the second route that maps into existing FIB entry,
+       i.e. when 'fib_route' was found.
+    */
+    if (fib_route->fri == INDEX_INVALID)
+    {
+      pool_get(ns->netns.fib_refs, fr);
+      fib_route->fri  = fr - ns->netns.fib_refs;
+      fr->ref_counter = 1;
+    } else {
+      fr = pool_elt_at_index(ns->netns.fib_refs, fib_route->fri);
+    }
+    route->fri = fib_route->fri;
+    fr->ref_counter++;
+    if (rtnl_debug_is_enabled())
+      clib_warning("RTM_NEWROUTE: refCounter=%d: %U , fib_route: %U",
+        fr->ref_counter, format_rtnl_msg, hdr, format_ns_route, fib_route);
+    return 0;
+  }
+#endif /*#ifdef FLEXIWAN_FIX*/
+
   netns_notify(ns, route, NETNS_TYPE_ROUTE, NETNS_F_ADD);
   return 0;
 }
@@ -766,11 +804,18 @@ ns_rcv_neigh(netns_p *ns, struct nlmsghdr *hdr)
   return 0;
 }
 
+#ifndef FLEXIWAN_FIX
+#define ns_object_foreach                       \
+   _(neighbors, NETNS_TYPE_NEIGH)                \
+   _(routes, NETNS_TYPE_ROUTE)                   \
+   _(addresses, NETNS_TYPE_ADDR)                 \
+   _(links, NETNS_TYPE_LINK)
+#else
 #define ns_object_foreach                       \
   _(neighbors, NETNS_TYPE_NEIGH)                \
-  _(routes, NETNS_TYPE_ROUTE)                   \
   _(addresses, NETNS_TYPE_ADDR)                 \
   _(links, NETNS_TYPE_LINK)
+#endif /*#ifndef FLEXIWAN_FIX*/
 
 static void
 ns_recv_error(rtnl_error_t err, uword o)
@@ -779,6 +824,7 @@ ns_recv_error(rtnl_error_t err, uword o)
   netns_p *ns = &netns_main.netnss[o];
   u32 *indexes = 0;
   u32 *i = 0;
+  ns_route_t* route;
 
 #define _(pool, type)                                           \
   pool_foreach_index(*i, ns->netns.pool) {                      \
@@ -794,6 +840,9 @@ ns_recv_error(rtnl_error_t err, uword o)
 
 #undef _
     vec_free(indexes);
+
+  pool_foreach(route, ns->netns.routes)
+    ns_del_route(ns, route);    // free refCounter as well
 }
 
 static void
@@ -859,6 +908,7 @@ netns_destroy(netns_p *ns)
   pool_free(ns->netns.links);
   pool_free(ns->netns.addresses);
   pool_free(ns->netns.routes);
+  pool_free(ns->netns.fib_refs);
   pool_free(ns->netns.neighbors);
 }
 
@@ -894,6 +944,7 @@ netns_get(char *name)
   ns->netns.links = 0;
   ns->netns.neighbors = 0;
   ns->netns.routes = 0;
+  ns->netns.fib_refs = 0;
   ns->subscriber_count = 0;
   ns->rtnl_handle = handle;
   return ns;

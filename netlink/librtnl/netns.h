@@ -61,6 +61,10 @@ typedef struct {
 #endif /*#ifdef FLEXIWAN_FIX*/
 
 typedef struct {
+  i32 ref_counter;
+} ns_fib_reference_t;
+
+typedef struct {
   struct rtmsg rtm;
   u8 dst[16];
   u8 src[16];
@@ -75,6 +79,8 @@ typedef struct {
   struct mpls_label encap[MPLS_STACK_DEPTH];
 #ifdef FLEXIWAN_FIX
   multipath_t multipath;
+  u32         fri;  /* index of ns_fib_reference_t in ns->fib_refs pool*/
+  struct _netns_t* ns;
 #endif /*#ifdef FLEXIWAN_FIX*/
   f64 last_updated;
 } ns_route_t;
@@ -99,10 +105,11 @@ typedef struct {
   f64 last_updated;
 } ns_neigh_t;
 
-typedef struct {
+typedef struct _netns_t {
   char name[RTNL_NETNS_NAMELEN + 1];
   ns_link_t  *links;
   ns_route_t *routes;
+  ns_fib_reference_t *fib_refs;
   ns_addr_t  *addresses;
   ns_neigh_t *neighbors;
 } netns_t;
