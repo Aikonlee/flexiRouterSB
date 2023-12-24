@@ -617,8 +617,13 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
     }
     else {
       if (rtnl_debug_is_enabled() || idx_route_in_fib != INDEX_INVALID) {
-        ns_route_t* fib_route = pool_elt_at_index(ns->netns.routes, idx_route_in_fib);
-        clib_warning("RTM_NEWROUTE: going to override route %U: %U", format_ns_route, fib_route, format_rtnl_msg, hdr);
+        if (idx_route_in_fib != INDEX_INVALID) {
+          ns_route_t* fib_route = pool_elt_at_index(ns->netns.routes, idx_route_in_fib);
+          clib_warning("RTM_NEWROUTE: going to override route in fib %U => %U", format_ns_route, fib_route, format_rtnl_msg, hdr);
+        }
+        else {
+          clib_warning("RTM_NEWROUTE: going to override route %U => %U", format_ns_route, route, format_rtnl_msg, hdr);
+        }
       }
     }
   }
