@@ -591,12 +591,6 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
   p_idx = (hdr->nlmsg_type == RTM_NEWROUTE) ? &idx_route_in_fib : NULL;
   route = ns_get_route(ns, rtm, rtas, &strict_match, p_idx);
 
-  if (strict_match && hdr->nlmsg_type == RTM_NEWROUTE) {
-      if (rtnl_debug_is_enabled())
-        clib_warning("RTM_NEWROUTE: route exists: %U", format_rtnl_msg, hdr);
-      return -5;
-  }
-
   if (hdr->nlmsg_type == RTM_DELROUTE) {
     if (!route)
     {
@@ -608,12 +602,18 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
     return 0;
   }
 
+  /* RTM_NEWROUTE */
 #ifdef FLEXIWAN_FIX
   if (route != 0)
   {
     if (hdr->nlmsg_flags & NLM_F_REPLACE) {
       ns_del_route(ns, route);
       route = 0;
+    }
+    else if (strict_match) {
+      if (rtnl_debug_is_enabled())
+        clib_warning("RTM_NEWROUTE: route exists: %U", format_rtnl_msg, hdr);
+      return -5;
     }
     else {
       if (rtnl_debug_is_enabled() || idx_route_in_fib != INDEX_INVALID) {
