@@ -422,13 +422,13 @@ tap_inject_neighbor (vlib_main_t * vm,
       /* Send the buffer to a neighbor node too? */
       {
         ethernet_header_t * eth = vlib_buffer_get_current (b);
-        u16 ether_type = htons (eth->type);
+        u16 ether_type = ntohs (eth->type);
 
         if (ether_type == ETHERNET_TYPE_ARP)
           {
             ethernet_arp_header_t * arp = (void *)(eth + 1);
 
-            if (arp->opcode == ntohs (ETHERNET_ARP_OPCODE_reply))
+            if (ntohs(arp->opcode) == ETHERNET_ARP_OPCODE_reply)
 #ifdef FLEXIWAN_FEATURE   /* enable VRRP */
                 vnet_feature_next (&next, b);
 #else
