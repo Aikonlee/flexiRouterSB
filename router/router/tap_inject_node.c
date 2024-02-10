@@ -387,6 +387,9 @@ tap_inject_neighbor (vlib_main_t * vm,
   u32 next = ~0;
   u32 n_left;
   u32 * to_next;
+  u16 ether_type;
+  ethernet_header_t *      eth;
+  ethernet_vlan_header_t * veth;
 
   pkts = vlib_frame_vector_args (f);
 
@@ -406,29 +409,34 @@ tap_inject_neighbor (vlib_main_t * vm,
 
       /* Re-wind the buffer to the start of the Ethernet header. */
 #ifdef FLEXIWAN_FIX
-      // The '-b->current_data' assumes that packet is regular L2-L3-APP packet.
-      // This is not true in case of l2gre.
-      // The packet that comes out of L2-GRE Tunnel (ipsec-gre node)
-      // has L2-IPSEC_ESP-L2-L3-APP structure
-      // vlib_buffer_advance (b, -b->current_data);
-      vlib_buffer_advance (b, -sizeof(ethernet_header_t));
-
-      // In case of subinterface, i.e. VLAN, we adjust for a vlan header
+      veth = 0;
       if (tap_inject_type_check(vnet_buffer (b)->sw_if_index[VLIB_RX], TAP_INJECT_VLAN))
+      {
         vlib_buffer_advance (b, -sizeof(ethernet_vlan_header_t));
+        veth = vlib_buffer_get_current (b);
+      }
+
+      vlib_buffer_advance (b, -sizeof(ethernet_header_t));
+      eth = vlib_buffer_get_current (b);
 
       tap_inject_tap_send_buffer (vm, fd, b);
+
+      // Once packet is pushed into Linux, restore current data pointer to ARP/IP6 header
+      // to suit the processing by the ARP arc.
+      vlib_buffer_advance (b, sizeof(ethernet_header_t));
+      if (veth)
+        vlib_buffer_advance (b, sizeof(ethernet_vlan_header_t));
+
+      ether_type = veth ? ntohs(veth->type) : ntohs(eth->type);
 #endif /* FLEXIWAN_FIX */
+
       /* Send the buffer to a neighbor node too? */
       {
-        ethernet_header_t * eth = vlib_buffer_get_current (b);
-        u16 ether_type = htons (eth->type);
-
         if (ether_type == ETHERNET_TYPE_ARP)
           {
-            ethernet_arp_header_t * arp = (void *)(eth + 1);
+            ethernet_arp_header_t * arp = vlib_buffer_get_current (b);
 
-            if (arp->opcode == ntohs (ETHERNET_ARP_OPCODE_reply))
+            if (ntohs(arp->opcode) == ETHERNET_ARP_OPCODE_reply)
 #ifdef FLEXIWAN_FEATURE   /* enable VRRP */
                 vnet_feature_next (&next, b);
 #else
@@ -437,7 +445,7 @@ tap_inject_neighbor (vlib_main_t * vm,
           }
         else if (ether_type == ETHERNET_TYPE_IP6)
           {
-            ip6_header_t * ip = (void *)(eth + 1);
+            ip6_header_t * ip = vlib_buffer_get_current (b);
             icmp46_header_t * icmp = (void *)(ip + 1);
 
             if (ip->protocol == IP_PROTOCOL_ICMP6 &&
@@ -452,8 +460,10 @@ tap_inject_neighbor (vlib_main_t * vm,
           continue;
         }
 
+#ifndef FLEXIWAN_FEATURE
       /* ARP and ICMP6 expect to start processing after the Ethernet header. */
       vlib_buffer_advance (b, sizeof (ethernet_header_t));
+#endif
 
       vlib_get_next_frame (vm, node, next_index, to_next, n_left);
 
