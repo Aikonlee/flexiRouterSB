@@ -188,17 +188,12 @@ tap_inject_tap_send_buffer (int fd, vlib_buffer_t * b)
 static int
 is_vrrp_buffer(vlib_buffer_t * b)
 {
-  ethernet_header_t * eth        = vlib_buffer_get_current (b);
-  u16                 ether_type = htons (eth->type);
   ip4_header_t *      ip;
   icmp46_header_t *   icmp;
   tap_inject_main_t * im;
   u32                 index;
 
-  if (ether_type != ETHERNET_TYPE_IP4)
-    return 0;
-
-  ip = (ip4_header_t *)(eth + 1);
+  ip = (ip4_header_t *)vlib_buffer_get_current(b);
   if (ip->protocol != IP_PROTOCOL_ICMP)
     return 0;
 
@@ -215,8 +210,8 @@ is_vrrp_buffer(vlib_buffer_t * b)
 }
 #endif /*#ifdef FLEXIWAN_FIX*/
 
-static uword
-tap_inject_tx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f)
+inline static uword
+tap_inject_tx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f, int ip6)
 {
   vlib_buffer_t * b;
   u32 * pkts;
@@ -243,11 +238,25 @@ tap_inject_tx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f)
 
       /* Re-wind the buffer to the start of the Ethernet header. */
 #ifdef FLEXIWAN_FIX
-      // The '-b->current_data' assumes that packet is regular L2-L3-APP packet.
-      // This is not true in case of l2gre.
-      // The packet that comes out of L2-GRE Tunnel (ipsec-gre node)
-      // has L2-IPSEC_ESP-L2-L3-APP structure
-      // vlib_buffer_advance (b, -b->current_data);
+
+      /* Packets that are designated to VRRP virtual IP should not be pushed
+         into Linux, as the last will discard them. Linux is unaware of virtual
+         IP and multicast MAC address managed by the VRRP plugin of VPP.
+         Push these packets back into VPP.
+      */
+      if (ip6 ==0 && is_vrrp_buffer(b))
+      {
+        next = NEXT_TX_IP4_ICMP_INPUT;
+        vlib_get_next_frame (vm, node, next_index, to_next, n_left);
+        *(to_next++) = bi;
+        --n_left;
+
+        vlib_validate_buffer_enqueue_x1 (vm, node, next_index, to_next,
+                                        n_left, bi, next);
+        vlib_put_next_frame (vm, node, next_index, n_left);
+        continue;
+      }
+
       // The adjustment is needed for TAP and not for TUN. As far as TUN works
       // with pure IP packets with ethernet header on top.
       // Note that currently TUN is used for Flexiwan peer tunnels only.
@@ -260,25 +269,6 @@ tap_inject_tx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f)
         vlib_buffer_advance (b, -sizeof(ethernet_header_t));
       }
 
-      /* Packets that are designated to VRRP virtual IP should not be pushed
-         into Linux, as the last will discard them. Linux is unaware of virtual
-         IP and multicast MAC address managed by the VRRP plugin of VPP.
-         Push these packets back into VPP.
-      */
-      if (is_vrrp_buffer(b))
-      {
-        next = NEXT_TX_IP4_ICMP_INPUT;
-        vlib_buffer_advance (b, sizeof (ethernet_header_t));
-        vlib_get_next_frame (vm, node, next_index, to_next, n_left);
-        *(to_next++) = bi;
-        --n_left;
-
-        vlib_validate_buffer_enqueue_x1 (vm, node, next_index, to_next,
-                                        n_left, bi, next);
-        vlib_put_next_frame (vm, node, next_index, n_left);
-        continue;
-      }
-
       tap_inject_tap_send_buffer (vm, fd, b);
 #endif /* FLEXIWAN_FIX */
       vlib_buffer_free (vm, &bi, 1);
@@ -287,8 +277,18 @@ tap_inject_tx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f)
   return f->n_vectors;
 }
 
+static uword
+tap_inject_tx_ip4 (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f) {
+  return tap_inject_tx (vm, node, f, 0);
+}
+
+static uword
+tap_inject_tx_ip6 (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f) {
+  return tap_inject_tx (vm, node, f, 1);
+}
+
 VLIB_REGISTER_NODE (tap_inject_tx_node) = {
-  .function = tap_inject_tx,
+  .function = tap_inject_tx_ip4,
   .name = "tap-inject-tx",
   .vector_size = sizeof (u32),
   .type = VLIB_NODE_TYPE_INTERNAL,
@@ -361,7 +361,7 @@ VNET_FEATURE_INIT (tap_inject_tx_node, static) = {
 };
 
 VLIB_REGISTER_NODE (ip6_tap_inject_tx_node) = {
-  .function = tap_inject_tx,
+  .function = tap_inject_tx_ip6,
   .name = "ip6-tap-inject-tx",
   .vector_size = sizeof (u32),
   .type = VLIB_NODE_TYPE_INTERNAL,
