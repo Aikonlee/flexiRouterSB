@@ -22,6 +22,8 @@
  *   - fixed deletion of ARP entries on RTM_NEWNEIGH and RTM_DELNEIGH netlink
  *     messages - see add_del_neigh() function.
  *   - fixed deletion of static ARP entries not installed by us.
+ *   - protect_addr_cb_exec - Add or delete address can execute code that need
+ *     to be protected for concurrent access
  */
 
 #include <librtnl/netns.h>
@@ -37,6 +39,56 @@
 #include <vnet/ip/ip_types_api.h>
 
 #include "tap_inject.h"
+
+#ifdef FLEXIWAN_FIX /* FLEXIWAN_FIX - protect_addr_cb_exec */
+
+struct add_del_addr_args
+{
+  ns_addr_t * ns_addr;
+  u8 is_del;
+};
+
+static void
+add_del_addr_cb (struct add_del_addr_args* args)
+{
+  vlib_main_t * vm = vlib_get_main ();
+  ns_addr_t * a = args->ns_addr;
+  u32 sw_if_index =
+    tap_inject_lookup_sw_if_index_from_tap_if_index (a->ifaddr.ifa_index);
+  if (sw_if_index == ~0)
+    return;
+  if (tap_inject_debug_is_enabled())
+    {
+      if (args->is_del)
+        clib_warning("Del addr %U, sw_if_index %u", format_ip4_address,
+                     &a->local, sw_if_index);
+      else
+        clib_warning("Add addr %U, sw_if_index %u", format_ip4_address,
+                     &a->local, sw_if_index);
+    }
+
+  if (a->ifaddr.ifa_family == AF_INET)
+    ip4_add_del_interface_address (vm, sw_if_index,
+                                   (ip4_address_t *) a->local,
+                                   a->ifaddr.ifa_prefixlen, args->is_del);
+  else if (a->ifaddr.ifa_family == AF_INET6)
+    ip6_add_del_interface_address (vm, sw_if_index,
+                                   (ip6_address_t *) a->addr,
+                                   a->ifaddr.ifa_prefixlen, args->is_del);
+}
+
+static void
+add_del_addr (ns_addr_t * a, int is_del)
+{
+  struct add_del_addr_args args = {
+      .ns_addr = a,
+      .is_del = is_del
+  };
+  vl_api_rpc_call_main_thread (add_del_addr_cb, (u8 *)&args,
+                               sizeof (struct add_del_addr_args *));
+}
+
+#else /* FLEXIWAN_FIX - protect_addr_cb_exec */
 
 static void
 add_del_addr (ns_addr_t * a, int is_del)
@@ -67,7 +119,7 @@ add_del_addr (ns_addr_t * a, int is_del)
                                      (ip6_address_t *) a->addr, a->ifaddr.ifa_prefixlen, is_del);
     }
 }
-
+#endif /* FLEXIWAN_FIX - protect_addr_cb_exec */
 
 struct set_flags_args {
   u32 index;
