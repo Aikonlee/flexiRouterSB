@@ -650,7 +650,8 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
   */
   if (route->rtm.rtm_protocol == RTPROT_KERNEL && route->rtm.rtm_dst_len >= 31 &&
       memcmp(route->dst, route->prefsrc, 4) == 0) {
-    clib_warning("RTM_NEWROUTE: ignore interface attached route: %U", format_rtnl_msg, hdr);
+    if (rtnl_debug_is_enabled())
+      clib_warning("RTM_NEWROUTE: ignore interface attached route: %U", format_rtnl_msg, hdr);
     pool_put(ns->netns.routes, route);
     return 0;
   }
