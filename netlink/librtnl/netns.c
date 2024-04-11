@@ -643,6 +643,21 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
   route->last_updated = vlib_time_now(vlib_get_main());
 
 #ifdef FLEXIWAN_FIX
+  /* Block installation of /31 and /32 routes caused by assigning address to interface
+     and taking interface UP by kernel. VPP will do that by itself, when notified
+     by VPPSB of the recieved RTM_NEWLINK UP message. See VPP function ip4_sw_interface_admin_up_down().
+     Note, we block here and not earlier in this function to have parsed NETLINK message (rtnl_entry_set()).
+  */
+  if (route->rtm.rtm_protocol == RTPROT_KERNEL && route->rtm.rtm_dst_len >= 31 &&
+      memcmp(route->dst, route->prefsrc, 4) == 0) {
+    if (rtnl_debug_is_enabled())
+      clib_warning("RTM_NEWROUTE: ignore interface attached route: %U", format_rtnl_msg, hdr);
+    pool_put(ns->netns.routes, route);
+    return 0;
+  }
+#endif
+
+#ifdef FLEXIWAN_FIX
   /* If new route is mapped into FIB entry that was isntalled earlier
      for the other route, update refCounter and don't notify FIB.
   */
