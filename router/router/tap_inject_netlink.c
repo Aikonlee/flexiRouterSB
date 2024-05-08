@@ -320,6 +320,7 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
   u32 stack[MPLS_STACK_DEPTH] = {0};
   fib_prefix_t prefix;
   u32 fib_index = ip4_fib_index_from_table_id (0);
+  fib_entry_flag_t entry_flags = FIB_ENTRY_FLAG_NONE;
 
   memset(&rpath, 0, sizeof(rpath));
   memset (&prefix, 0, sizeof (prefix));
@@ -380,6 +381,25 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
 
   vec_add1(rpaths, rpath);
 
+  /*Virtual LAN feature: enable VRRP virtual IP to be in different subnet
+  than the VPP LAN interface. The clients in LAN use same subnet as the virtual IP.
+  Let's call it virtual subnet. Not this subnet is virtual from the VPP point of view,
+  and it is real from the client point of view.
+  To support that topology agent adds explicit route to the virtual subnet
+  through the LAN device. To suppress ARP checks in arp_reply() VPP function,
+  which drops ARP replies from senders that do not belong to device network,
+  we mark the new FIB entry with FIB_ENTRY_FLAG_ATTACHED flag.
+  In addition, to enforce clients to answer ARP requests, sent by VPP down stream
+  while forwarding traffic from internet to clients, we mark the zero path
+  provided to this entry with the FIB_ROUTE_PATH_ATTACHED flag, so outgoing
+  ARP request will have zero IP in sender field. And not the entry's prefix.
+  */
+  if (ip46_address_is_zero (&rpath.frp_addr))
+    {
+      entry_flags     = FIB_ENTRY_FLAG_ATTACHED;
+      rpath.frp_flags = FIB_ROUTE_PATH_ATTACHED;
+    }
+
   if (is_del)
     {
       if (fib_table_lookup_exact_match (fib_index, &prefix) != FIB_NODE_INDEX_INVALID)
@@ -395,7 +415,7 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
       fib_table_entry_path_add2(fib_index,
                                 &prefix,
                                 FIB_SOURCE_API,
-                                FIB_ENTRY_FLAG_NONE,
+                                entry_flags,
                                 rpaths);
     }
 
