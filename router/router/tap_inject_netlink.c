@@ -53,6 +53,7 @@ add_del_addr_cb (struct add_del_addr_args* args)
 {
   vlib_main_t * vm = vlib_get_main ();
   ns_addr_t * a = args->ns_addr;
+  clib_error_t *error = 0;
   u32 sw_if_index =
     tap_inject_lookup_sw_if_index_from_tap_if_index (a->ifaddr.ifa_index);
   if (sw_if_index == ~0)
@@ -68,13 +69,16 @@ add_del_addr_cb (struct add_del_addr_args* args)
     }
 
   if (a->ifaddr.ifa_family == AF_INET)
-    ip4_add_del_interface_address (vm, sw_if_index,
+    error = ip4_add_del_interface_address (vm, sw_if_index,
                                    (ip4_address_t *) a->local,
                                    a->ifaddr.ifa_prefixlen, args->is_del);
   else if (a->ifaddr.ifa_family == AF_INET6)
-    ip6_add_del_interface_address (vm, sw_if_index,
+    error = ip6_add_del_interface_address (vm, sw_if_index,
                                    (ip6_address_t *) a->addr,
                                    a->ifaddr.ifa_prefixlen, args->is_del);
+  if (error)
+    clib_warning("Del=%d, addr %U, sw_if_index %u failed: %s (%s)", format_ip4_address,
+                     args->is_del, &a->local, sw_if_index, error->what, error->where);
 }
 
 static void
