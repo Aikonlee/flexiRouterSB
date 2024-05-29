@@ -77,8 +77,8 @@ add_del_addr_cb (struct add_del_addr_args* args)
                                    (ip6_address_t *) a->addr,
                                    a->ifaddr.ifa_prefixlen, args->is_del);
   if (error)
-    clib_warning("Del=%d, addr %U, sw_if_index %u failed: %s (%s)", format_ip4_address,
-                     args->is_del, &a->local, sw_if_index, error->what, error->where);
+    clib_warning("Del=%d, addr %U, sw_if_index %u failed: %U",
+                     args->is_del, format_ip4_address, &a->local, sw_if_index, format_clib_error, error);
 }
 
 static void
