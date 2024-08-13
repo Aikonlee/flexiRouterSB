@@ -29,6 +29,8 @@
 
 #include <vnet/dpo/dpo.h>     /* bring INDEX_INVALID */
 #include <vnet/ip/format.h>
+#include <vnet/ip/ip.h>
+#include <vnet/ip/ip_types_api.h>
 #include <vnet/ethernet/ethernet.h>
 
 #include <stddef.h>
@@ -643,17 +645,69 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
   route->last_updated = vlib_time_now(vlib_get_main());
 
 #ifdef FLEXIWAN_FIX
-  /* Block installation of /31 and /32 routes caused by assigning address to interface
-     and taking interface UP by kernel. VPP will do that by itself, when notified
-     by VPPSB of the recieved RTM_NEWLINK UP message. See VPP function ip4_sw_interface_admin_up_down().
+  /* Block installation of scope link routes caused by assigning address to interface
+     and taking interface UP by kernel. We don't know to handle scope link routes yet,
+     add_del_fib() just translates them into "VIA 0.0.0.0", which is obviously wrong,
+     and might create loops in routing rules causing later crash in VPP FIB.
+     See below the NETLINK messages and thier translations to add_del_fib() in very
+     basic scenario after taking up the first (WAN) iterface during VPP bootup:
+
+        1  ns_recv_rtnl:875: nlmsghdr: len=60, type=24, flags=600, seq=0, pid=0 nlmsg: RTM_NEWROUTE: rtmsg: family=INET, dst_len=32, src_len=0, tos=0, table=255, protocol=RTPROT_KERNEL/2, scope=253, type=3, flags= rtattrs: 192.168.10.255/32 oif 5 src 192.168.10.5 table 255
+        2  add_del_fib:351: sw_if_index 1, 192.168.10.255 via 0.0.0.0, priority=0, is_del 0
+        3  ns_recv_rtnl:875: nlmsghdr: len=60, type=24, flags=600, seq=0, pid=0 nlmsg: RTM_NEWROUTE: rtmsg: family=INET, dst_len=24, src_len=0, tos=0, table=254, protocol=RTPROT_KERNEL/2, scope=253, type=1, flags= rtattrs: 192.168.10.0/24 oif 5 src 192.168.10.5 table 254
+        4  add_del_fib:351: sw_if_index 1, 192.168.10.0 via 0.0.0.0, priority=0, is_del 0
+        5  ns_recv_rtnl:875: nlmsghdr: len=68, type=24, flags=600, seq=81, pid=504 nlmsg: RTM_NEWROUTE: rtmsg: family=INET, dst_len=32, src_len=0, tos=0, table=254, protocol=RTPROT_DHCP/16, scope=253, type=1, flags= rtattrs: 192.168.10.1/32 oif 5 src 192.168.10.5 table 254 priority 10
+        6  add_del_fib:351: sw_if_index 1, 192.168.10.1 via 0.0.0.0, priority=10, is_del 0
+        7  ns_recv_rtnl:875: nlmsghdr: len=68, type=24, flags=600, seq=82, pid=504 nlmsg: RTM_NEWROUTE: rtmsg: family=INET, dst_len=0, src_len=0, tos=0, table=254, protocol=RTPROT_DHCP/16, scope=0, type=1, flags= rtattrs: 0.0.0.0/0 via 192.168.10.1 oif 5 src 192.168.10.5 table 254 priority 10
+        8  add_del_fib:351: sw_if_index 1, 0.0.0.0 via 192.168.10.1, priority=10, is_del 0
+        9  add_del_neigh:211: sw_if_index 1, 192.168.10.1, 00:0c:29:2c:67:1c, is_del 0
+        10 ns_recv_rtnl:875: nlmsghdr: len=68, type=25, flags=0, seq=90, pid=504 nlmsg: RTM_DELROUTE: rtmsg: family=INET, dst_len=32, src_len=0, tos=0, table=254, protocol=RTPROT_DHCP/16, scope=253, type=1, flags= rtattrs: 192.168.10.1/32 oif 5 src 192.168.10.5 table 254 priority 10
+        11 add_del_fib:351: sw_if_index 1, 192.168.10.1 via 0.0.0.0, priority=10, is_del 2
+
+     "scope=253" stands for "scope link" rules added by kernel automatically
+     on assigning address to interface:
+
+        default via 192.168.10.1 dev eth0 proto dhcp src 192.168.10.7 metric 100
+        192.168.10.0/24 dev eth0 proto kernel scope link src 192.168.10.7
+        192.168.10.1 dev eth0 proto dhcp scope link src 192.168.10.7 metric 100
+
+     As we do use scope link rules (to allow VRRP Virtual IP that does not belong to real subnet),
+     we block only those link scope rules that have prefix in subnet of interface address.
+
+     Another note, the essential /31 and /32 routes for scope link are installed by VPP automatically,
+     when VPPSB notifies it of the recieved RTM_NEWLINK UP message. See VPP function ip4_sw_interface_admin_up_down():
+
+        ns_recv_rtnl:935: nlmsghdr: len=60, type=24, flags=600, seq=0, pid=0 nlmsg: RTM_NEWROUTE: rtmsg: family=INET, dst_len=32, src_len=0, tos=0, table=255, protocol=RTPROT_KERNEL/2, scope=254, type=2, flags= rtattrs: 192.168.2.171/32 oif 22 src 192.168.2.171 table 255
+
      Note, we block here and not earlier in this function to have parsed NETLINK message (rtnl_entry_set()).
   */
-  if (route->rtm.rtm_protocol == RTPROT_KERNEL && route->rtm.rtm_dst_len >= 31 &&
-      memcmp(route->dst, route->prefsrc, 4) == 0) {
-    if (rtnl_debug_is_enabled())
-      clib_warning("RTM_NEWROUTE: ignore interface attached route: %U", format_rtnl_msg, hdr);
-    pool_put(ns->netns.routes, route);
-    return 0;
+  if (route->rtm.rtm_scope != RT_SCOPE_UNIVERSE) /*Block all but UNIVERSE (0). Others are SITE, LINK, HOST, NOWHERE. */
+  {
+	  ip4_main_t*       im = &ip4_main;
+    ip_lookup_main_t *lm = &im->lookup_main;
+    ip4_address_t     route_if_addr, route_addr, *if_addr;
+    ip4_address_fib_t       fib_addr;
+    u32                     if_address_index;
+    ip_interface_address_t* ia;
+
+
+    ip4_address_decode(route->dst, &route_addr);
+    ip4_address_decode(route->prefsrc, &route_if_addr);
+
+    ip4_addr_fib_init (&fib_addr, &route_if_addr, 0 /*fib_index*/);
+    if_address_index = ip_interface_address_find (lm, &fib_addr, 0/*address_length - unused*/);
+    if (if_address_index != ~0)   /*NO LOCK PROTECTION ON NOT ATOMIC OPERATION !!! TAKE A CARE OF THIS ON DEMAND :(*/
+    {
+	    ia = pool_elt_at_index (lm->if_address_pool, if_address_index);
+      if_addr = ip4_interface_address_matching_destination (im, &route_addr, ia->sw_if_index, NULL/*ia*/);
+      if (if_addr)
+      {
+        if (rtnl_debug_is_enabled())
+          clib_warning("RTM_NEWROUTE: ignore link scope route for interface subnet destinations: %U", format_rtnl_msg, hdr);
+        pool_put(ns->netns.routes, route);
+        return 0;
+      }
+    }
   }
 #endif
 
