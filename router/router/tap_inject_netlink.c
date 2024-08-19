@@ -385,8 +385,12 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
 
   vec_add1(rpaths, rpath);
 
-  /*Virtual LAN feature: enable VRRP virtual IP to be in different subnet
-  than the VPP LAN interface. The clients in LAN use same subnet as the virtual IP.
+  /* Add support for SCOPE LINK routes: specify the ATTACHED flags.
+  The SCOPE LINK routes have no GW, so they can't use ATTACHED_NEXTHOP entry,
+  which is created by default by fib_table_entry_path_add2() API if no flags
+  were specified.
+      We use SCOPE LINK routes for Virtual LAN feature: enable VRRP virtual IP to be
+  in different subnet than the VPP LAN interface. The clients in LAN use same subnet as the virtual IP.
   Let's call it virtual subnet. Note this subnet is virtual from the VPP point of view,
   and it is real from the client point of view.
   To support that topology user adds explicit route to the virtual subnet
@@ -403,7 +407,7 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
   behavior and heavy impact on FIB, so we can't use ATTACHED flags as markers.
   The ATTACHED for not attached routes might break assumptions in FIB code and cause crash!
   */
-  if (ip46_address_is_zero (&rpath.frp_addr) && rtm_protocol == RTPROT_STATIC)
+  if (ip46_address_is_zero (&rpath.frp_addr))
     {
       entry_flags     = FIB_ENTRY_FLAG_ATTACHED;
       rpath.frp_flags = FIB_ROUTE_PATH_ATTACHED;
