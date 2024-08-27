@@ -670,7 +670,8 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
 
      Note, we block here and not earlier in this function to have parsed NETLINK message (rtnl_entry_set()).
   */
-  if (route->rtm.rtm_scope != RT_SCOPE_UNIVERSE) /*Block all but UNIVERSE (0). Others are SITE, LINK, HOST, NOWHERE. */
+  //if (route->rtm.rtm_scope != RT_SCOPE_UNIVERSE) /*Block all but UNIVERSE (0). Others are SITE, LINK, HOST, NOWHERE. */
+  if (0) /*Block all but UNIVERSE (0). Others are SITE, LINK, HOST, NOWHERE. */
   {
 	  ip4_main_t*       im = &ip4_main;
     ip_lookup_main_t *lm = &im->lookup_main;
