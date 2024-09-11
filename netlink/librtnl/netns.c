@@ -670,8 +670,8 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
 
      Note, we block here and not earlier in this function to have parsed NETLINK message (rtnl_entry_set()).
   */
-  //if (route->rtm.rtm_scope != RT_SCOPE_UNIVERSE) /*Block all but UNIVERSE (0). Others are SITE, LINK, HOST, NOWHERE. */
-  if (0) /*Block all but UNIVERSE (0). Others are SITE, LINK, HOST, NOWHERE. */
+  if (route->rtm.rtm_scope != RT_SCOPE_UNIVERSE) /*Block all but UNIVERSE (0). Others are SITE, LINK, HOST, NOWHERE. */
+//  if (0) /*Block all but UNIVERSE (0). Others are SITE, LINK, HOST, NOWHERE. */
   {
 	  ip4_main_t*       im = &ip4_main;
     ip_lookup_main_t *lm = &im->lookup_main;
@@ -856,6 +856,10 @@ ns_rcv_neigh(netns_p *ns, struct nlmsghdr *hdr)
     /* Don't update VPP if state was not changed.
        That might create duplicate entries, while taking old entries to not-resolved state.
     */
+    if(rtnl_debug_is_enabled()) {
+      clib_warning("neigh: ndm_type %u ndm_family %u ndm_ifindex %u ndm_state 0x%x old_ndm_state 0x%x",
+        neigh->nd.ndm_type, neigh->nd.ndm_family, neigh->nd.ndm_ifindex, neigh->nd.ndm_state, nd->ndm_state);
+    }
     if (neigh->nd.ndm_state == nd->ndm_state)
       return 0;
 #endif
