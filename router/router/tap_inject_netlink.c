@@ -408,7 +408,7 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
   The ATTACHED for not attached routes might break assumptions in FIB code and cause crash!
   */
 #if 0
-  if ((ip46_address_is_zero (&rpath.frp_addr)) && (!is_del))
+  if ((ip46_address_is_zero (&rpath.frp_addr))
     {
       entry_flags     = FIB_ENTRY_FLAG_ATTACHED;
       rpath.frp_flags = FIB_ROUTE_PATH_ATTACHED;
