@@ -385,34 +385,6 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
 
   vec_add1(rpaths, rpath);
 
-  /* Add support for SCOPE LINK routes: specify the ATTACHED flags.
-  The SCOPE LINK routes have no GW, so they can't use ATTACHED_NEXTHOP entry,
-  which is created by default by fib_table_entry_path_add2() API if no flags
-  were specified.
-      We use SCOPE LINK routes for Virtual LAN feature: enable VRRP virtual IP to be
-  in different subnet than the VPP LAN interface. The clients in LAN use same subnet as the virtual IP.
-  Let's call it virtual subnet. Note this subnet is virtual from the VPP point of view,
-  and it is real from the client point of view.
-  To support that topology user adds explicit route to the virtual subnet
-  through the LAN device. To suppress ARP checks in arp_reply() VPP function,
-  which drops ARP replies from senders that do not belong to device network,
-  we mark the new FIB entry with FIB_ENTRY_FLAG_ATTACHED flag.
-  In addition, to enforce clients to answer ARP requests, sent by VPP down stream
-  while forwarding traffic from internet to clients, we mark the zero path
-  provided to this entry with the FIB_ROUTE_PATH_ATTACHED flag, so outgoing
-  ARP request will have zero IP in sender field. And not the entry's prefix.
-  Note, the RTPROT_STATIC condition limits scope of code change to routes that are defined by user.
-  This is needed to avoid change for routes that are installed automatically and that have no VIA,
-  like route to GW on WAN interface, installed during DHCP negotiation. These routes have complex
-  behavior and heavy impact on FIB, so we can't use ATTACHED flags as markers.
-  The ATTACHED for not attached routes might break assumptions in FIB code and cause crash!
-  */
-  if (ip46_address_is_zero (&rpath.frp_addr))
-    {
-      entry_flags     = FIB_ENTRY_FLAG_ATTACHED;
-      rpath.frp_flags = FIB_ROUTE_PATH_ATTACHED;
-    }
-
   if (is_del)
     {
       if (fib_table_lookup_exact_match (fib_index, &prefix) != FIB_NODE_INDEX_INVALID)
