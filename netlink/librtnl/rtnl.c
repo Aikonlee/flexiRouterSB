@@ -395,7 +395,7 @@ static void *rtnl_thread_fn(void *p)
 
 #ifdef FLEXIWAN_FIX
   {
-    int size = 1024000; /* Linux double the buffer size so the final size would be 2048000 (2Mb) */
+    int size = 8388608; /* Linux double the buffer size so the final size would be 16777216 (16Mb) */
     if(setsockopt(ns->rtnl_socket, SOL_SOCKET, SO_RCVBUF, (const void *)&size, sizeof(size)) != 0) {
         clib_warning("rtnetlink: setsockopt error %s", strerror(errno));
     }
