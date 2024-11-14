@@ -502,12 +502,28 @@ VLIB_REGISTER_NODE (tap_inject_neighbor_node) = {
    intercept and will push into Linux all ARP traffic except the VRRP packets!
    Just like it was before we added support in VRRP.
 */
+/*
+ * Feature-name: multiple_wan_nat_addr_support
+ * Exec tap-inject-neighbor after the arp-reply. The arp-reply node replies to
+ * ARP requests based on fib state. The NAT module adds the required route
+ * for NAT addresses configured on the interfaces. This info used by the
+ * arp-reply node to reply the arp_requests for the configured NAT addresses
+ *
+ * ARP flow with arp-reply being executed before the tap-inject-neighbor
+ * 1. The change only modifies the behavior of ARP requests ingressing in from
+ * the another connected device.
+ * 2. VPP's arp-reply node shall reply to ARP requests that it knows. If it
+ * cannot reply, it is passed to Linux via the tap-inject-neighor node.
+ * 3. The difference is that after the new change, if the other side send ARP
+ * request for local IP, VPP will reply to it and Linux will not know about it.
+ * When Linux want to send packet it will send a new ARP request by itself and
+ * get the reply to it.
+ */
 VNET_FEATURE_INIT (tap_inject_arp_feat_node, static) =
 {
   .arc_name = "arp",
   .node_name = "tap-inject-neighbor",
-  .runs_after = VNET_FEATURES ("vrrp4-arp-input"),
-  .runs_before = VNET_FEATURES ("arp-reply"),
+  .runs_after = VNET_FEATURES ("vrrp4-arp-input", "arp-reply"),
 };
 
 
