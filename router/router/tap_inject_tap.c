@@ -19,6 +19,13 @@
  *  List of features made for FlexiWAN (denoted by FLEXIWAN_FEATURE flag):
  *   - fix memory leak with clib_file_add() on tap inject/delete
  *   - change socket type in format_tap_inject_tap_name to fix the performance issue
+ *
+ *  List of fixes made for FlexiWAN (denoted by FLEXIWAN_FIX flag):
+ *   - process_tap_packets_from_worker_threads - In multi-worker scenario,
+ *   processing tap interface packets from main thread shows occurences of
+ *   latency spikes in pings and increase in the average latency value. Moving
+ *   this packet processing to the worker thread provides consistent expected
+ *   latency value
  */
 
 #include "tap_inject.h"
@@ -146,6 +153,9 @@ tap_inject_tap_connect (vnet_hw_interface_t * hw)
   /* Get notified when the tap needs to be read. */
   template.read_function = tap_inject_tap_read;
   template.file_descriptor = tap_fd;
+#ifdef FLEXIWAN_FIX /* FLEXIWAN_FIX - process_tap_packets_from_worker_threads*/
+  template.polling_thread_index = vlib_num_workers() ? 1 : 0;
+#endif /* FLEXIWAN_FIX - process_tap_packets_from_worker_threads*/
 
 #ifdef FLEXIWAN_FEATURE
   vec_validate_init_empty (im->sw_if_index_to_clib_file_index, sw->sw_if_index, ~0);
