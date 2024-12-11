@@ -154,7 +154,10 @@ tap_inject_tap_connect (vnet_hw_interface_t * hw)
   template.read_function = tap_inject_tap_read;
   template.file_descriptor = tap_fd;
 #ifdef FLEXIWAN_FIX /* FLEXIWAN_FIX - process_tap_packets_from_worker_threads*/
-  template.polling_thread_index = vlib_num_workers() ? 1 : 0;
+  u32 worker_thread_count, worker_thread_first;
+  vlib_get_core_worker_count_and_first_index (&worker_thread_count,
+                                              &worker_thread_first);
+  template.polling_thread_index = worker_thread_count ? worker_thread_first :0;
 #endif /* FLEXIWAN_FIX - process_tap_packets_from_worker_threads*/
 
 #ifdef FLEXIWAN_FEATURE
