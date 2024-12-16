@@ -18,6 +18,7 @@
  *  Copyright (C) 2022 flexiWAN Ltd.
  *  List of features made for FlexiWAN (denoted by FLEXIWAN_FEATURE flag):
  *   - fix memory leak with clib_file_add() on tap inject/delete
+ *   - change socket type in format_tap_inject_tap_name to fix the performance issue
  */
 
 #include "tap_inject.h"
@@ -195,7 +196,11 @@ format_tap_inject_tap_name (u8 * s, va_list * args)
   int fd;
   struct ifreq ifr;
 
+#ifdef FLEXIWAN_FIX
+  fd = socket(AF_INET, SOCK_DGRAM, 0);
+#else
   fd = socket (PF_PACKET, SOCK_RAW, htons (ETH_P_ALL));
+#endif
 
   if (fd < 0)
     return 0;
