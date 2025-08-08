@@ -294,11 +294,18 @@ get_mpls_label_stack(struct mpls_label *addr, u32* l)
     label = (entry & MPLS_LS_LABEL_MASK) >> MPLS_LS_LABEL_SHIFT;
   }
 }
-
+#ifdef FLEXIWAN_FIX
+static void
+add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
+             u8 *dst, struct mpls_label *encap, u8 *gateway, struct rtvia *via,
+             u32 priority, u32 weight, u8 rtm_protocol, u32 table_id,
+             int is_del)
+#else
 static void
 add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
              u8 *dst, struct mpls_label *encap, u8 *gateway, struct rtvia *via,
              u32 priority, u32 weight, u8 rtm_protocol, int is_del)
+#endif
 {
 /*#warning IPv6/MPLS is disabled for now (May-2020)*/
   if (rtm_family != AF_INET)
@@ -323,7 +330,22 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
   fib_route_path_t rpath = {};
   u32 stack[MPLS_STACK_DEPTH] = {0};
   fib_prefix_t prefix;
+#ifdef FLEXIWAN_FIX
+  u32 fib_index;
+  if (table_id == TAP_INJECT_HOST_ROUTE_TABLE_MAIN)
+    fib_index = ip4_fib_index_from_table_id (0);
+  else
+    {
+      fib_index = ip4_fib_index_from_table_id (table_id);
+      if (fib_index == ~0)
+        {
+          clib_warning("route table id not configured: %u", table_id);
+          return;
+        }
+    }
+#else
   u32 fib_index = ip4_fib_index_from_table_id (0);
+#endif
   fib_entry_flag_t entry_flags = FIB_ENTRY_FLAG_NONE;
 
   memset(&rpath, 0, sizeof(rpath));
@@ -433,11 +455,21 @@ add_del_multipath_fib(ns_route_t * r, int is_del)
           memcpy(gateway, RTA_DATA(attr), RTA_PAYLOAD(attr));
         }
 
+#ifdef FLEXIWAN_FIX
+      add_del_fib(oif, r->rtm.rtm_family,
+                  r->rtm.rtm_dst_len, r->dst,
+                  r->encap, gateway,
+                  (struct rtvia *)r->via,
+                  r->priority, weight, r->rtm.rtm_protocol,
+                  r->table,
+                  is_del);
+#else
       add_del_fib(oif, r->rtm.rtm_family,
                   r->rtm.rtm_dst_len, r->dst,
                   r->encap, gateway,
                   (struct rtvia *)r->via,
                   r->priority, weight, r->rtm.rtm_protocol, is_del);
+#endif
 
       rtnhp_len -= NLMSG_ALIGN(attrlen);
       nhptr = RTNH_NEXT(nhptr);
@@ -455,11 +487,21 @@ add_del_route (ns_route_t * r, int is_del)
     }
   else
     {
+#ifdef FLEXIWAN_FIX
+      add_del_fib(r->oif, r->rtm.rtm_family,
+                  r->rtm.rtm_dst_len, r->dst,
+                  r->encap, r->gateway,
+                  (struct rtvia *)r->via,
+                  r->priority, weight, r->rtm.rtm_protocol,
+                  r->table,
+                  is_del);
+#else
       add_del_fib(r->oif, r->rtm.rtm_family,
                   r->rtm.rtm_dst_len, r->dst,
                   r->encap, r->gateway,
                   (struct rtvia *)r->via,
                   r->priority, weight, r->rtm.rtm_protocol, is_del);
+#endif
     }
 }
 

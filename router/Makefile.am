@@ -1,6 +1,6 @@
 AUTOMAKE_OPTIONS = foreign subdir-objects
 
-AM_CFLAGS = -Wall -I@TOOLKIT_INCLUDE@ -I/usr/include/libnl3/
+AM_CFLAGS = -Wall -I@TOOLKIT_INCLUDE@ -I/usr/include/libnl3/ -DCLIB_DEBUG -DCLIB_VEC64=0 -I../../vpp/src -I/home/jd/repo/fw/flexirouter/vpp/build-root/build-vpp_debug-native/vpp -I../netlink -L../netlink/.libs
 
 lib_LTLIBRARIES = router.la
 router_la_SOURCES =     \
