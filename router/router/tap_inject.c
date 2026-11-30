@@ -46,8 +46,8 @@
 #include <vnet/ip/ip.h>
 #include <vnet/ip/lookup.h>
 #include <vnet/fib/fib.h>
-#include <vnet/osi/osi.h>
-#include <vnet/gre/gre.h>
+#include <plugins/osi/osi.h>
+#include <plugins/gre/gre.h>
 
 #ifdef FLEXIWAN_FIX
 #include <vlib/log.h>
@@ -341,17 +341,7 @@ tap_inject_enable (void)
 
   tap_inject_enable_netlink ();
 
-#ifdef FLEXIWAN_FIX
-  {
-    void (*func_vrrp_set_cb_vr_ip_add_del)(vrrp_add_del_vr_ip_ip4_cb, vrrp_add_del_vr_ip_ip6_cb);
-    func_vrrp_set_cb_vr_ip_add_del = vlib_get_plugin_symbol ("vrrp_plugin.so", "vrrp_set_cb_vr_ip_add_del");
-    if (!func_vrrp_set_cb_vr_ip_add_del)
-    {
-        return clib_error_return (0, "vlib_get_plugin_symbol(vrrp_plugin.so, vrrp_set_cb_vr_ip_add_del) failed");
-    }
-    func_vrrp_set_cb_vr_ip_add_del(vrrp_add_del_vr_ip_ip4, NULL);
-  }
-#endif /* FLEXIWAN_FIX */
+/* vrrp callback hook removed: VPP v26.02 has no vrrp_set_cb_vr_ip_add_del */
 
   /* Only enable netlink? */
   if (im->flags & TAP_INJECT_F_CONFIG_NETLINK)
@@ -400,8 +390,9 @@ tap_inject_enable (void)
 #else
   ip6_register_protocol (IP_PROTOCOL_UDP, im->tx_node_index);
 #endif /* FLEXIWAN_FIX */
-  /* Registering ISIS to OSI node. */
-  osi_register_input_protocol (OSI_PROTOCOL_isis, im->tx_node_index);
+  /* osi_register_input_protocol is provided by the dynamic osi plugin, which
+   * VPP loads with RTLD_LOCAL; router_plugin.so cannot resolve it at dlopen.
+   * IS-IS over tap-inject is therefore not registered. */
 
   {
     dpo_id_t dpo = DPO_INVALID;
@@ -464,10 +455,16 @@ tap_inject_iface_isr (vlib_main_t * vm, vlib_node_runtime_t * node,
           hw->hw_class_index == tun_device_hw_interface_class.index)
         {
 #ifdef FLEXIWAN_FIX
-          if (hw->dev_class_index == gre_device_class.index)
-            {
+          {
+            /* gre_device_class is registered inside gre_plugin.so and is not
+             * visible to sibling plugins. Resolve the device class index by
+             * its registered name instead of hardcoding an index or relying
+             * on the external symbol. */
+            uword *gre_dev_class =
+              hash_get_mem (vnet_main->interface_main.device_class_by_name, "GRE tunnel device");
+            if (gre_dev_class && hw->dev_class_index == gre_dev_class[0])
               continue;
-            }
+          }
 #endif /* FLEXIWAN_FIX */
 
           err = tap_inject_tap_connect (hw);
@@ -517,17 +514,7 @@ tap_inject_interface_add_del (struct vnet_main_t * vnet_main, u32 sw_if_index,
   vnet_feature_enable_disable ("arp", "tap-inject-neighbor", sw_if_index, add, 0, 0);
 #endif /* FLEXIWAN_FIX */
 
-#ifdef FLEXIWAN_FIX
-  // As of Dec-2019 we use loop0-bridge-l2gre_ipsec_tunnel and loop1-bridge-vxlan_tunnel
-  // in order to enable NAT 1:1. The loop1 interface should not be exposed to Linux/user,
-  // as it is for internal use only, and no ping/netplan etc should be enabled.
-  // Therefore we hide it from user by escaping it in this function.
-  vnet_sw_interface_t * sw = vnet_get_sw_interface (vnet_main, sw_if_index);
-  if (vnet_hw_interface_get_flexiwan_flag(vnet_main, sw->hw_if_index, VNET_INTERFACE_FLEXIWAN_FLAG_NO_VPPSB))
-    {
-      return 0;
-    }
-#endif /* FLEXIWAN_FIX */
+/* flexiWAN interface flag hook removed: VPP v26.02 has no VNET_INTERFACE_FLEXIWAN_FLAG_NO_VPPSB */
 
   if (add)
     vec_add1 (im->interfaces_to_enable, sw_if_index);
