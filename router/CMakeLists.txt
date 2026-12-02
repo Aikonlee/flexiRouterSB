@@ -11,9 +11,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# VPP infra sets -fvisibility=hidden globally; router plugin must export its nodes.
+add_definitions(-fvisibility=default)
+
 include_directories (
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/../netlink
+  /usr/include/libnl3
 )
 
 add_vpp_plugin(router

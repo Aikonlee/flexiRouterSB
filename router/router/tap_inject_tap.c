@@ -32,6 +32,7 @@
 #include <netinet/in.h>
 #include <vnet/unix/tuntap.h>
 #include <vlib/unix/unix.h>
+#include <vlib/file.h>
 
 
 static clib_error_t *

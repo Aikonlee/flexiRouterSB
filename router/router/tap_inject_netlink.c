@@ -218,10 +218,7 @@ add_del_neigh (ns_neigh_t * n, int is_del)
     }
   else if (n->nd.ndm_state & NUD_FAILED  ||  is_del==1)
     {
-      if (ip_neighbor_is_dynamic_external(&ip, sw_if_index))
-      {
-        ip_neighbor_del (&ip, sw_if_index);
-      }
+      ip_neighbor_del (&ip, sw_if_index);
     }
 }
 
@@ -438,36 +435,34 @@ add_del_fib (u32 oif, unsigned char rtm_family, unsigned char rtm_dst_len,
 static void
 add_del_multipath_fib(ns_route_t * r, int is_del)
 {
-  int attrlen = 0;
-  u32 oif = 0;
-  u8 gateway[16];
-  u32 weight = 0;
-
   struct rtnexthop *nhptr = r->multipath.nhops;
   int rtnhp_len = r->multipath.length;
 
-  while (rtnhp_len > 0)
+  if (r->rtm.rtm_family != AF_INET)
+    return;
+
+  while (rtnhp_len >= (int) sizeof (*nhptr) && RTNH_OK (nhptr, rtnhp_len))
     {
-      attrlen = nhptr->rtnh_len;
-      oif = nhptr->rtnh_ifindex;
-      weight = nhptr->rtnh_hops + 1;
+      /* An on-link next hop has no RTA_GATEWAY. Start fresh for each hop. */
+      u8 gateway[sizeof (ip4_address_t)] = { 0 };
+      int attrlen = nhptr->rtnh_len - RTNH_LENGTH (0);
+      struct rtattr *attr = RTNH_DATA (nhptr);
 
-      if (attrlen == 0)
-        break;
-
-      struct rtattr *attr = RTNH_DATA(nhptr);
-
-      if (attr->rta_type == RTA_GATEWAY) {
-          memcpy(gateway, RTA_DATA(attr), RTA_PAYLOAD(attr));
+      for (; RTA_OK (attr, attrlen); attr = RTA_NEXT (attr, attrlen))
+        {
+          if (attr->rta_type == RTA_GATEWAY &&
+              RTA_PAYLOAD (attr) == sizeof (gateway))
+            memcpy (gateway, RTA_DATA (attr), sizeof (gateway));
         }
 
-      add_del_fib(oif, r->rtm.rtm_family,
+      add_del_fib(nhptr->rtnh_ifindex, r->rtm.rtm_family,
                   r->rtm.rtm_dst_len, r->dst,
                   r->encap, gateway,
                   (struct rtvia *)r->via,
-                  r->priority, weight, r->rtm.rtm_protocol, is_del);
+                  r->priority, nhptr->rtnh_hops + 1, r->rtm.rtm_protocol,
+                  is_del);
 
-      rtnhp_len -= NLMSG_ALIGN(attrlen);
+      rtnhp_len -= RTNH_ALIGN(nhptr->rtnh_len);
       nhptr = RTNH_NEXT(nhptr);
     }
 }

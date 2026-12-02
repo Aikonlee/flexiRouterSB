@@ -36,6 +36,17 @@
 #ifndef _TAP_INJECT_H
 #define _TAP_INJECT_H
 
+/* VPP v26.02 removed the flexiWAN-specific interface flag API. */
+#ifndef VNET_INTERFACE_FLEXIWAN_FLAG_VPPSB_TUN
+#define VNET_INTERFACE_FLEXIWAN_FLAG_VPPSB_TUN 0
+#endif
+#ifndef VNET_INTERFACE_FLEXIWAN_FLAG_NO_VPPSB
+#define VNET_INTERFACE_FLEXIWAN_FLAG_NO_VPPSB 0
+#endif
+#ifndef vnet_hw_interface_get_flexiwan_flag
+#define vnet_hw_interface_get_flexiwan_flag(...) 0
+#endif
+
 #include <vppinfra/clib.h>    // Bring FLEXIWAN_FIX and FLEXIWAN_FEATURE definitions
 #include <vnet/plugin/plugin.h>
 #include <vnet/ip/ip.h>

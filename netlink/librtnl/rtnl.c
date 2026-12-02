@@ -29,6 +29,7 @@
 
 #include <vlib/vlib.h>
 #include <vlib/unix/unix.h>
+#include <vlib/file.h>
 #include <vppinfra/error.h>
 
 #include <sys/socket.h>
@@ -310,7 +311,7 @@ int rtnl_dump_request(rtnl_ns_t *ns, int type, void *req, size_t len)
 
 static void rtnl_socket_close(rtnl_ns_t *ns)
 {
-  clib_file_del(&file_main, &file_main.file_pool[ns->unix_index]);
+  clib_file_del(&file_main, file_main.file_pool[ns->unix_index]);
   close(ns->rtnl_socket);
 }
 

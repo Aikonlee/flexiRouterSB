@@ -615,7 +615,7 @@ tap_rx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f, int fd)
             &im->rx_buffers[len], NUM_BUFFERS_TO_ALLOC,
             vm->numa_node);
 
-      _vec_len (im->rx_buffers) += len;
+      vec_set_len (im->rx_buffers, vec_len (im->rx_buffers) + len);
 
       if (vec_len (im->rx_buffers) < MTU_BUFFERS)
         {
@@ -669,7 +669,7 @@ tap_rx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f, int fd)
       b->current_length = n_bytes_left;
     }
 
-  _vec_len (im->rx_buffers) -= i;
+  vec_set_len (im->rx_buffers, vec_len (im->rx_buffers) - i);
   b = vlib_get_buffer (vm, bi[0]);
 
   // The Flexiwan peer feature pushes Linux packets into
@@ -779,7 +779,7 @@ tap_rx (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * f, int fd)
 
   if ((ip4_output_set) && (im->num_workers))
     {
-      vlib_buffer_enqueue_to_thread (vm, im->ip4_output_tap_queue_index, &bi[0],
+      vlib_buffer_enqueue_to_thread (vm, node, im->ip4_output_tap_queue_index, &bi[0],
 				     &ip4_output_tap_thread_index, 1, 1);
     }
   else
