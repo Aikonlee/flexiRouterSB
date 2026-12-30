@@ -576,6 +576,7 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
   struct rtattr *rtas[RTA_MAX + 1] = {};
   size_t datalen = hdr->nlmsg_len - NLMSG_ALIGN(sizeof(*hdr));
   u32    idx_route_in_fib = INDEX_INVALID, *p_idx;
+  u32    table;
   int    strict_match;
 
   if(datalen < sizeof(*rtm))
@@ -590,6 +591,24 @@ ns_rcv_route(netns_p *ns, struct nlmsghdr *hdr)
 #ifdef RTNL_CHECK
   rtnl_entry_check(rtas, RTA_MAX + 1, ns_routemap, "route");
 #endif
+  /* Only main and local routes belong in the shared VPP FIB. */
+  if (rtas[RTA_TABLE]) {
+    if (RTA_PAYLOAD(rtas[RTA_TABLE]) < sizeof(table))
+      return -2;
+    table = *(u32 *)RTA_DATA(rtas[RTA_TABLE]);
+  } else {
+    table = rtm->rtm_table;
+    if (table == RT_TABLE_UNSPEC)
+      table = RT_TABLE_MAIN;
+  }
+  if (table != RT_TABLE_MAIN && table != RT_TABLE_LOCAL) {
+    if (rtnl_debug_is_enabled())
+      clib_warning("%s: ignore route in table %u: %U",
+                   hdr->nlmsg_type == RTM_NEWROUTE ? "RTM_NEWROUTE" : "RTM_DELROUTE",
+                   table, format_rtnl_msg, hdr);
+    return 0;
+  }
+
   p_idx = (hdr->nlmsg_type == RTM_NEWROUTE) ? &idx_route_in_fib : NULL;
   route = ns_get_route(ns, rtm, rtas, &strict_match, p_idx);
 

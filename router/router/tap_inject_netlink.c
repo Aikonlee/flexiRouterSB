@@ -471,6 +471,12 @@ static void
 add_del_route (ns_route_t * r, int is_del)
 {
   u32 weight = 1;
+  u32 table = r->table ? r->table : r->rtm.rtm_table;
+
+  if (table == RT_TABLE_UNSPEC)
+    table = RT_TABLE_MAIN;
+  if (table != RT_TABLE_MAIN && table != RT_TABLE_LOCAL)
+    return;
 
   if (r->multipath.length > 0)
     {
